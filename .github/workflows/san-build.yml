@@ -212,6 +212,7 @@ jobs:
       AK3_URL: ${{ inputs.ak3_url }}
       AK3_BLOCK: ${{ inputs.ak3_block }}
       AK3_SLOT: ${{ inputs.ak3_slot }}
+      CCACHE_DIR: /home/runner/.cache/ccache
       BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
       CHAT_ID: ${{ secrets.CHAT_ID }}
       GH_TOKEN: ${{ github.token }}
@@ -457,6 +458,7 @@ jobs:
             chmod +x "$wrap/clang"
             CC=clang
             export PATH="$wrap:$TOOL_BIN:$PATH"
+            export CCACHE_DIR="${CCACHE_DIR:-$HOME/.cache/ccache}"
             mkdir -p "$CCACHE_DIR"
           else
             CC="$CLANG_BIN"
