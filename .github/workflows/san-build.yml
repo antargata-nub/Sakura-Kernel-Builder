@@ -162,7 +162,7 @@ on:
         default: ""
         type: string
       ak3_url:
-        description: "Alternatif: URL ZIP AnyKernel3 (mengabaikan ak3_repo)"
+        description: "URL asset .zip langsung ATAU URL repo AnyKernel3 (kosong = pakai ak3_repo)"
         required: false
         default: ""
         type: string
@@ -657,11 +657,22 @@ jobs:
           AK3="$RUNNER_TEMP/AnyKernel3"
           rm -rf "$AK3"; mkdir -p "$AK3"
           if [ -n "$AK3_URL" ]; then
+            echo "Mengunduh AnyKernel3 dari AK3_URL..."
             curl -fLsS -o "$RUNNER_TEMP/ak3.zip" "$AK3_URL"
-            unzip -q -o "$RUNNER_TEMP/ak3.zip" -d "$AK3"
-            root="$(find "$AK3" -name anykernel.sh -printf '%h\n' | head -n1)"
-            [ -n "$root" ] || { echo "::error::anykernel.sh tidak ada di AK3_URL"; exit 1; }
-            AK3="$root"
+            if [ -s "$RUNNER_TEMP/ak3.zip" ] && head -c 2 "$RUNNER_TEMP/ak3.zip" | grep -q 'PK'; then
+              unzip -q -o "$RUNNER_TEMP/ak3.zip" -d "$AK3"
+              root="$(find "$AK3" -name anykernel.sh -printf '%h\n' | head -n1)"
+              [ -n "$root" ] || { echo "::error::anykernel.sh tidak ada di AK3_URL"; exit 1; }
+              AK3="$root"
+            else
+              echo "::warning::AK3_URL bukan file .zip, mencoba clone sebagai repo git..."
+              rm -rf "$AK3"; mkdir -p "$AK3"
+              if ! git clone --depth=1 "$AK3_URL" "$AK3"; then
+                echo "::error::AK3_URL bukan ZIP dan bukan repo git yang bisa di-clone."
+                echo "Isi dengan URL asset .zip langsung, atau kosongkan dan pakai ak3_repo."
+                exit 1
+              fi
+            fi
           elif [ -n "$AK3_REPO" ]; then
             git clone --depth=1 "$AK3_REPO" "$AK3"
           else
