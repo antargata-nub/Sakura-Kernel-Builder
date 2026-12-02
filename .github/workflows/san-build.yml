@@ -1,0 +1,459 @@
+# =====================================================================
+# 💫 GitHub Actions Workflow — Build Kernel
+# Dikonversi dari build-defconfig.sh (Michikoextv2)
+#
+# CARA PAKAI:
+#   Copy file ini ke -> <repo kernel>/.github/workflows/build-kernel.yml
+#   Lalu jalankan lewat tab Actions -> "build-kernel (defconfig)" -> Run workflow.
+#
+# Tidak memerlukan script .sh lagi: seluruh logika build ada di sini.
+# Output: artifact ZIP flashable + build.log + ringkasan di halaman workflow.
+# =====================================================================
+
+name: build-kernel (defconfig)
+run-name: "build ${{ inputs.build_id }} — ${{ inputs.defconfig }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: Label bebas untuk run ini
+        required: true
+        default: manual
+        type: string
+      branch:
+        description: Branch source kernel
+        required: true
+        default: main
+        type: string
+      defconfig:
+        description: Defconfig (relatif terhadap arch/arm64/configs/)
+        required: true
+        default: vendor/lavender-perf_defconfig
+        type: string
+      lto:
+        description: Mode LTO
+        required: true
+        default: thin
+        type: choice
+        options: [thin, full, none]
+      polly:
+        description: Level optimasi Polly
+        required: true
+        default: none
+        type: choice
+        options: [none, basic, medium, full]
+      clean:
+        description: Hapus folder out/ sebelum build
+        required: false
+        default: true
+        type: boolean
+      pack:
+        description: Buat flashable ZIP dengan AnyKernel3
+        required: false
+        default: true
+        type: boolean
+      compress_image:
+        description: Kompres Image ke Image.xz (matikan untuk Image.gz-dtb)
+        required: false
+        default: true
+        type: boolean
+      zip_name:
+        description: Nama ZIP (kosong = otomatis dengan tanggal)
+        required: false
+        default: ""
+        type: string
+      localversion:
+        description: LOCALVERSION tanpa tanda '-' (kosong = tidak dipakai)
+        required: false
+        default: ""
+        type: string
+      config_enable:
+        description: Config diaktifkan, pisah spasi (contoh: KSU SUSFS)
+        required: false
+        default: ""
+        type: string
+      config_disable:
+        description: Config dimatikan, pisah spasi (contoh: KPROBES)
+        required: false
+        default: ""
+        type: string
+      inject_kernelsu:
+        description: Inject KernelSU otomatis via setup.sh (dan aktifkan CONFIG_KSU)
+        required: false
+        default: true
+        type: boolean
+      kcflags:
+        description: Override KCFLAGS (kosong = pakai level Polly di atas)
+        required: false
+        default: ""
+        type: string
+      ak3_url:
+        description: URL ZIP AnyKernel3 (kosong = git clone dari ak3_repo)
+        required: false
+        default: ""
+        type: string
+      ak3_repo:
+        description: Repo AnyKernel3 bila ak3_url kosong
+        required: false
+        default: https://github.com/antargata-nub/AK3-lavender.git
+        type: string
+      ak3_branch:
+        description: Branch AnyKernel3
+        required: false
+        default: san-kernel
+        type: string
+      toolchain_url:
+        description: URL tarball clang (kosong = clang bawaan runner)
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    env:
+      DEFCONFIG: ${{ inputs.defconfig }}
+      LTO: ${{ inputs.lto }}
+      POLLY: ${{ inputs.polly }}
+      CLEAN: ${{ inputs.clean && '1' || '0' }}
+      PACK: ${{ inputs.pack && '1' || '0' }}
+      COMPRESS_IMAGE: ${{ inputs.compress_image && '1' || '0' }}
+      ZIP_NAME: ${{ inputs.zip_name }}
+      LOCALVERSION: ${{ inputs.localversion }}
+      CONFIG_ENABLE: ${{ inputs.config_enable }}
+      CONFIG_DISABLE: ${{ inputs.config_disable }}
+      INJECT_KERNELSU: ${{ inputs.inject_kernelsu && '1' || '0' }}
+      KCFLAGS_INPUT: ${{ inputs.kcflags }}
+      AK3_URL: ${{ inputs.ak3_url }}
+      AK3_REPO: ${{ inputs.ak3_repo }}
+      AK3_BRANCH: ${{ inputs.ak3_branch }}
+      CCACHE_DIR: /home/runner/.cache/ccache
+
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch }}
+          fetch-depth: 1
+
+      - name: Deteksi source kernel
+        run: |
+          set -euo pipefail
+          is_tree() { [ -d "$1/arch/arm64/configs" ] && [ -d "$1/scripts" ] && [ -f "$1/Makefile" ]; }
+          detected=""
+          for cand in "${KERNEL_DIR:-}" "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE"/*; do
+            [ -n "$cand" ] && [ -d "$cand" ] || continue
+            d="$(cd "$cand" 2>/dev/null && pwd)" || continue
+            if is_tree "$d"; then detected="$d"; break; fi
+          done
+          [ -n "$detected" ] || {
+            echo "Source kernel tidak ditemukan. Set env KERNEL_DIR di workflow." >&2
+            exit 1
+          }
+          echo "KERNEL_DIR=$detected" >> "$GITHUB_ENV"
+          echo "Kernel source: $detected"
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev ccache xz-utils \
+            zip unzip curl ca-certificates perl make \
+            clang lld llvm gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Inject KernelSU (setup.sh)
+        env:
+          KSU_SETUP_URL: https://raw.githubusercontent.com/manipvlator/KernelSU/refs/heads/main/kernel/setup.sh
+          KSU_BRANCH: main
+        run: |
+          set -euo pipefail
+          if [ "$INJECT_KERNELSU" != "1" ]; then
+            echo "Inject KernelSU dilewati (input inject_kernelsu = false)"
+            exit 0
+          fi
+          cd "$KERNEL_DIR"
+          echo "Menambahkan KernelSU (branch $KSU_BRANCH) ke $KERNEL_DIR ..."
+          curl -LSs "$KSU_SETUP_URL" | bash -s "$KSU_BRANCH"
+          if [ -d KernelSU ] || grep -Rqs 'CONFIG_KSU' drivers/Kconfig 2>/dev/null; then
+            echo "KernelSU berhasil di-inject"
+          else
+            echo "Peringatan: setup.sh selesai tapi tanda KernelSU tidak ditemukan" >&2
+          fi
+
+      - name: Toolchain dari URL (opsional)
+        env:
+          TOOLCHAIN_URL: ${{ inputs.toolchain_url }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TOOLCHAIN_URL" ]; then
+            echo "Memakai clang bawaan runner: $(clang --version | head -n 1)"
+            exit 0
+          fi
+          dest="$RUNNER_TEMP/toolchain"
+          mkdir -p "$dest/src"
+          curl -fL --retry 5 --retry-delay 2 -o "$dest/tc.tgz" "$TOOLCHAIN_URL"
+          tar -C "$dest/src" -xf "$dest/tc.tgz"
+          bin="$(find "$dest/src" -type f -name clang -printf '%h\n' -quit)"
+          [ -n "$bin" ] || { echo "clang tidak ditemukan di arsip toolchain" >&2; exit 1; }
+          echo "$bin" >> "$GITHUB_PATH"
+          echo "CLANG_BIN=$bin/clang" >> "$GITHUB_ENV"
+          echo "Toolchain: $("$bin/clang" --version | head -n 1)"
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ inputs.defconfig }}-${{ inputs.lto }}-${{ inputs.polly }}-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ inputs.defconfig }}-${{ inputs.lto }}-${{ inputs.polly }}-
+            ccache-${{ inputs.defconfig }}-
+
+      - name: Generate config + build kernel
+        id: build
+        run: |
+          set -euo pipefail
+
+          # ---------- 1. Lokasi source kernel ----------
+          is_tree() { [ -d "$1/arch/arm64/configs" ] && [ -d "$1/scripts" ] && [ -f "$1/Makefile" ]; }
+          KERNEL_DIR=""
+          for cand in "${KERNEL_DIR:-}" "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE"/*; do
+            [ -n "$cand" ] && [ -d "$cand" ] || continue
+            d="$(cd "$cand" 2>/dev/null && pwd)" || continue
+            if is_tree "$d"; then KERNEL_DIR="$d"; break; fi
+          done
+          [ -n "$KERNEL_DIR" ] || {
+            echo "Source kernel tidak ditemukan. Set env KERNEL_DIR di workflow." >&2
+            exit 1
+          }
+          cd "$KERNEL_DIR"
+          echo "Kernel source: $KERNEL_DIR"
+          OUT_DIR="$KERNEL_DIR/out"
+          BUILD_LOG="$KERNEL_DIR/build.log"
+          : > "$BUILD_LOG"
+
+          # ---------- 2. Toolchain ----------
+          CLANG_BIN="${CLANG_BIN:-$(command -v clang)}"
+          [ -n "$CLANG_BIN" ] && [ -x "$CLANG_BIN" ] || {
+            echo "clang tidak ditemukan" >&2; exit 1; }
+          TOOL_BIN="$(dirname "$CLANG_BIN")"
+          if command -v ccache >/dev/null 2>&1; then
+            wrap="$RUNNER_TEMP/ccache-wrap"
+            mkdir -p "$wrap"
+            printf '#!/bin/sh\nexec ccache "%s" "$@"\n' "$CLANG_BIN" > "$wrap/clang"
+            chmod +x "$wrap/clang"
+            CC=clang
+            export PATH="$wrap:$TOOL_BIN:$PATH"
+            mkdir -p "$CCACHE_DIR"
+          else
+            CC="$CLANG_BIN"
+            export PATH="$TOOL_BIN:$PATH"
+          fi
+          for t in ld.lld llvm-ar llvm-nm llvm-strip llvm-objcopy llvm-objdump llvm-readelf; do
+            command -v "$t" >/dev/null 2>&1 || { echo "Tool LLVM tidak ada: $t" >&2; exit 1; }
+          done
+          echo "Clang: $("$CLANG_BIN" --version | head -n 1)"
+
+          CROSS_COMPILE="${CROSS_COMPILE:-aarch64-linux-gnu-}"
+          CROSS_COMPILE_ARM32="${CROSS_COMPILE_ARM32:-arm-linux-gnueabi-}"
+          CLANG_TRIPLE="${CLANG_TRIPLE:-aarch64-linux-gnu-}"
+
+          MAKE_ARGS=(
+            O="$OUT_DIR"
+            ARCH=arm64
+            CC="$CC"
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            STRIP=llvm-strip
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            READELF=llvm-readelf
+            LLVM=1
+            LLVM_IAS=1
+            CLANG_TRIPLE="$CLANG_TRIPLE"
+            CROSS_COMPILE="$CROSS_COMPILE"
+            CROSS_COMPILE_ARM32="$CROSS_COMPILE_ARM32"
+          )
+          [ -n "${LOCALVERSION:-}" ] && MAKE_ARGS+=("LOCALVERSION=-$LOCALVERSION")
+          export KBUILD_BUILD_HOST=github-actions
+          export KBUILD_BUILD_USER=runner
+
+          # ---------- 3. Bersihkan out/ ----------
+          if [ "$CLEAN" = "1" ]; then
+            echo "Clean build: hapus $OUT_DIR"
+            rm -rf "$OUT_DIR"
+          else
+            echo "Incremental build: out/ dipertahankan"
+          fi
+          mkdir -p "$OUT_DIR"
+
+          # ---------- 4. Defconfig ----------
+          DEFCONFIG="${DEFCONFIG:-vendor/lavender-perf_defconfig}"
+          if [[ "$DEFCONFIG" = /* ]]; then DEFCONFIG_PATH="$DEFCONFIG"
+          else DEFCONFIG_PATH="$KERNEL_DIR/arch/arm64/configs/$DEFCONFIG"; fi
+          [ -f "$DEFCONFIG_PATH" ] || {
+            echo "Defconfig tidak ada: $DEFCONFIG_PATH" >&2
+            find "$KERNEL_DIR/arch/arm64/configs" -iname '*lavender*' >&2 || true
+            exit 1
+          }
+          echo "Defconfig: $DEFCONFIG"
+          make "${MAKE_ARGS[@]}" "$DEFCONFIG" 2>&1 | tee -a "$BUILD_LOG"
+
+          cfg() { "$KERNEL_DIR/scripts/config" --file "$OUT_DIR/.config" "$@"; }
+          cfg_state() { cfg --state "$1" 2>/dev/null || echo undef; }
+          apply_list() {
+            local mode="$1" list="${2:-}" n
+            list="${list//,/ }"
+            for n in $list; do
+              n="${n#CONFIG_}"
+              [ -z "$n" ] && continue
+              if [ "$mode" = enable ]; then echo "Enable  CONFIG_$n"; cfg -e "$n"
+              else echo "Disable CONFIG_$n"; cfg -d "$n"; fi
+            done
+          }
+
+          # ---------- 5. Toggle config dari input ----------
+          if [ "$INJECT_KERNELSU" = "1" ]; then
+            echo "Aktifkan CONFIG_KSU=y (dari inject KernelSU)"
+            cfg -e KSU
+          fi
+          [ -n "${CONFIG_ENABLE:-}" ] && apply_list enable  "$CONFIG_ENABLE"
+          [ -n "${CONFIG_DISABLE:-}" ] && apply_list disable "$CONFIG_DISABLE"
+
+          # ---------- 6. LTO (deteksi gaya Kconfig) ----------
+          case "$LTO" in thin|full|none) ;; *) echo "LTO tidak valid: $LTO" >&2; exit 1 ;; esac
+          echo "LTO: $LTO"
+          if grep -q 'config LTO_CLANG_THIN' "$KERNEL_DIR/arch/Kconfig"; then
+            LTO_STYLE=upstream
+            case "$LTO" in
+              thin) cfg -d LTO_NONE -d LTO_CLANG_FULL -e LTO_CLANG_THIN ;;
+              full) cfg -d LTO_NONE -d LTO_CLANG_THIN -e LTO_CLANG_FULL ;;
+              none) cfg -d LTO_CLANG_FULL -d LTO_CLANG_THIN
+                    grep -q 'config LTO_NONE' "$KERNEL_DIR/arch/Kconfig" && cfg -e LTO_NONE ;;
+            esac
+          else
+            LTO_STYLE=legacy
+            case "$LTO" in
+              thin) cfg -e LTO_CLANG -e THINLTO ;;
+              full) cfg -e LTO_CLANG -d THINLTO ;;
+              none) cfg -d LTO_CLANG -d THINLTO ;;
+            esac
+          fi
+          if [ -z "$CROSS_COMPILE_ARM32" ]; then
+            echo "Tanpa ARM32: COMPAT_VDSO dimatikan"
+            cfg -d COMPAT_VDSO
+          fi
+
+          # ---------- 7. Finalisasi config ----------
+          echo "olddefconfig (gaya LTO: $LTO_STYLE)"
+          make "${MAKE_ARGS[@]}" olddefconfig 2>&1 | tee -a "$BUILD_LOG"
+          grep -E '^(# )?CONFIG_(LTO_NONE|LTO_CLANG|LTO_CLANG_FULL|LTO_CLANG_THIN|THINLTO|CFI_CLANG|COMPAT_VDSO)[ =]' "$OUT_DIR/.config" || true
+          if [ "$LTO" = thin ] && ! grep -qE '^CONFIG_(LTO_CLANG_THIN|THINLTO)=y' "$OUT_DIR/.config"; then
+            echo "Thin LTO tidak aktif setelah olddefconfig. Coba LTO=none." >&2; exit 1
+          fi
+          if [ "$LTO" = full ]; then
+            if [ "$LTO_STYLE" = upstream ]; then p='^CONFIG_LTO_CLANG_FULL=y'; else p='^CONFIG_LTO_CLANG=y'; fi
+            grep -q "$p" "$OUT_DIR/.config" || { echo "Full LTO tidak aktif." >&2; exit 1; }
+          fi
+          for n in ${CONFIG_ENABLE//,/ }; do
+            n="${n#CONFIG_}"; echo "CONFIG_$n = $(cfg_state "$n")"
+          done
+          for n in ${CONFIG_DISABLE//,/ }; do
+            n="${n#CONFIG_}"; echo "CONFIG_$n = $(cfg_state "$n")"
+          done
+
+          # ---------- 8. Polly / KCFLAGS ----------
+          case "$POLLY" in
+            none)   KCFLAGS="" ;;
+            basic)  KCFLAGS="-mllvm -polly" ;;
+            medium) KCFLAGS="-mllvm -polly -mllvm -polly-vectorizer=stripmine" ;;
+            full)   KCFLAGS="-mllvm -polly -mllvm -polly-vectorizer=stripmine -mllvm -polly-parallel" ;;
+            *) echo "POLLY tidak valid: $POLLY" >&2; exit 1 ;;
+          esac
+          [ -n "${KCFLAGS_INPUT:-}" ] && KCFLAGS="$KCFLAGS_INPUT"
+          [ -n "$KCFLAGS" ] && MAKE_ARGS+=("KCFLAGS=$KCFLAGS")
+          echo "Polly: $POLLY"
+
+          # ---------- 9. Build ----------
+          START=$(date +%s)
+          echo "Build dengan $(nproc) core..."
+          make -j"$(nproc)" "${MAKE_ARGS[@]}" 2>&1 | tee -a "$BUILD_LOG"
+          BUILD_TIME=$(( $(date +%s) - START ))
+
+          IMAGE=""
+          for f in arch/arm64/boot/Image arch/arm64/boot/Image.gz-dtb arch/arm64/boot/Image.gz; do
+            if [ -f "$OUT_DIR/$f" ]; then IMAGE="$OUT_DIR/$f"; break; fi
+          done
+          [ -n "$IMAGE" ] || { echo "Build gagal: Image tidak ditemukan" >&2; exit 1; }
+          echo "Image: $IMAGE | durasi: ${BUILD_TIME}s"
+
+          # ---------- 10. AnyKernel3 + ZIP ----------
+          ZIP_NAME=""
+          ZIP_PATH=""
+          if [ "$PACK" = "1" ]; then
+            AK3_DIR="$RUNNER_TEMP/ak3"
+            rm -rf "$AK3_DIR"; mkdir -p "$AK3_DIR"
+            if [ -n "${AK3_URL:-}" ]; then
+              curl -fsSL -o "$RUNNER_TEMP/ak3.zip" "$AK3_URL"
+              unzip -q -o "$RUNNER_TEMP/ak3.zip" -d "$AK3_DIR"
+              root="$(find "$AK3_DIR" -name anykernel.sh -printf '%h\n' | head -n 1)"
+              [ -n "$root" ] || { echo "anykernel.sh tidak ada di AK3_URL" >&2; exit 1; }
+              AK3_DIR="$root"
+            else
+              git clone --depth=1 -b "$AK3_BRANCH" "$AK3_REPO" "$AK3_DIR"
+            fi
+            if [ "$COMPRESS_IMAGE" = "1" ]; then
+              xz -c -T0 -9 "$IMAGE" > "$AK3_DIR/Image.xz"
+            else
+              cp "$IMAGE" "$AK3_DIR/$(basename "$IMAGE")"
+            fi
+            DTBO="$OUT_DIR/arch/arm64/boot/dtbo.img"
+            if [ -f "$DTBO" ]; then cp "$DTBO" "$AK3_DIR/"; echo "dtbo.img disalin"; fi
+            ZIP_NAME="${ZIP_NAME:-san-kernel_4.19_$(date +%Y%m%d-%H%M).zip}"
+            ZIP_PATH="$GITHUB_WORKSPACE/$ZIP_NAME"
+            (cd "$AK3_DIR" && zip -r9 "$ZIP_PATH" . -x "*.git*") 2>&1 | tee -a "$BUILD_LOG"
+            [ -f "$ZIP_PATH" ] || { echo "Gagal membuat ZIP" >&2; exit 1; }
+          else
+            echo "PACK=0: packing AnyKernel3 dilewati"
+          fi
+
+          # ---------- 11. Output untuk step berikutnya ----------
+          {
+            echo "zip_name=$ZIP_NAME"
+            echo "zip_path=$ZIP_PATH"
+            echo "image=$IMAGE"
+            echo "build_time=$BUILD_TIME"
+            echo "kernel_dir=$KERNEL_DIR"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Hasil build kernel"
+            echo "- Defconfig: **$DEFCONFIG**"
+            echo "- KernelSU: **$( [ "$INJECT_KERNELSU" = "1" ] && echo injected || echo tidak )**"
+            echo "- LTO: **$LTO** (gaya $LTO_STYLE) | Polly: **$POLLY**"
+            echo "- Durasi build: **${BUILD_TIME}s**"
+            echo "- Image: **$IMAGE**"
+            [ -n "$ZIP_PATH" ] && echo "- Flashable ZIP: **$ZIP_NAME**"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload flashable ZIP
+        if: inputs.pack
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.zip_name || format('kernel-{0}', github.run_number) }}
+          path: ${{ steps.build.outputs.zip_path }}
+          if-no-files-found: error
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ github.run_number }}
+          path: ${{ github.workspace }}/**/build.log
+          if-no-files-found: warn
