@@ -132,11 +132,12 @@ on:
         required: false
         default: ""
         type: string
-      clean:
-        description: "Hapus folder out/ sebelum build"
-        required: false
-        default: true
-        type: boolean
+      build_mode:
+        description: "Mode build: lanjut = pakai cache out/ (cepat), clean = hapus out/ dari nol"
+        required: true
+        default: lanjut
+        type: choice
+        options: [lanjut, clean]
       # KernelSU: hanya satu metode (setup.sh manipvlator).
       # Semua config KSU diambil dari defconfig/source kernel kamu sendiri:
       #   CONFIG_KSU=y
@@ -206,7 +207,7 @@ jobs:
       KCFLAGS_INPUT: ${{ inputs.kcflags }}
       EXTRA_MAKE_ARGS: ${{ inputs.extra_make_args }}
       JOBS: ${{ inputs.jobs }}
-      CLEAN: ${{ inputs.clean && '1' || '0' }}
+      CLEAN: ${{ inputs.build_mode == 'clean' && '1' || '0' }}
       INJECT_KSU: ${{ inputs.inject_ksu && '1' || '0' }}
       BUILD_AK3: ${{ inputs.build_ak3 && '1' || '0' }}
       AK3_REPO: ${{ inputs.ak3_repo }}
@@ -313,6 +314,7 @@ jobs:
           submodules: recursive
 
       - name: Deteksi source kernel
+        id: detect
         run: |
           set -euo pipefail
           is_tree() { [ -d "$1/arch/arm64/configs" ] || [ -d "$1/arch/arm/configs" ]; }
@@ -323,9 +325,28 @@ jobs:
             if is_tree "$d"; then KERNEL_DIR="$d"; break; fi
           done
           [ -n "$KERNEL_DIR" ] || { echo "::error::Source kernel tidak ditemukan"; exit 1; }
+          COMMIT="$(git -C "$KERNEL_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
           echo "KERNEL_DIR=$KERNEL_DIR" >> "$GITHUB_ENV"
-          echo "KERNEL_COMMIT=$(git -C "$KERNEL_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)" >> "$GITHUB_ENV"
-          echo "Kernel source: $KERNEL_DIR"
+          echo "KERNEL_COMMIT=$COMMIT" >> "$GITHUB_ENV"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          echo "Kernel source: $KERNEL_DIR (commit $COMMIT)"
+
+      - name: Restore out/ (mode lanjut)
+        if: ${{ inputs.build_mode == 'lanjut' }}
+        uses: actions/cache@v6
+        with:
+          path: kernel/out
+          key: out-${{ steps.detect.outputs.commit }}-${{ inputs.defconfig }}-${{ inputs.compiler }}-${{ inputs.lto }}-${{ inputs.inject_ksu }}
+          restore-keys: |
+            out-${{ steps.detect.outputs.commit }}-${{ inputs.defconfig }}-${{ inputs.compiler }}-${{ inputs.lto }}-${{ inputs.inject_ksu }}-
+            out-${{ steps.detect.outputs.commit }}-${{ inputs.defconfig }}-${{ inputs.compiler }}-
+
+      - name: Simpan out/ (mode clean)
+        if: ${{ inputs.build_mode == 'clean' }}
+        uses: actions/cache@v6
+        with:
+          path: kernel/out
+          key: out-${{ steps.detect.outputs.commit }}-${{ inputs.defconfig }}-${{ inputs.compiler }}-${{ inputs.lto }}-${{ inputs.inject_ksu }}-full
 
       - name: Install dependensi
         run: |
@@ -442,27 +463,34 @@ jobs:
             fi
           done
 
-      - name: Patch export kallsyms_on_each_symbol
+      - name: Patch kallsyms_on_each_symbol (guard + export)
         if: ${{ inputs.inject_ksu }}
         run: |
           set -euo pipefail
           cd "$KERNEL_DIR"
-          if grep -Rqs 'EXPORT_SYMBOL.*kallsyms_on_each_symbol' kernel/ 2>/dev/null; then
-            echo "kallsyms_on_each_symbol sudah di-export, lewati"
-            exit 0
-          fi
           python3 - <<'PY'
           path = 'kernel/kallsyms.c'
-          src = open(path).read()
+          lines = open(path).read().splitlines()
           marker = 'int kallsyms_on_each_symbol('
-          if marker in src and 'EXPORT_SYMBOL_GPL(kallsyms_on_each_symbol)' not in src:
-              i = src.index(marker)
-              j = src.index('\n}\n', i) + 3
-              src = src[:j] + '\nEXPORT_SYMBOL_GPL(kallsyms_on_each_symbol);\n' + src[j:]
-              open(path, 'w').write(src)
-              print('Patch diterapkan: EXPORT_SYMBOL_GPL(kallsyms_on_each_symbol)')
-          else:
-              print('Patch dilewati (fungsi tidak ada / sudah di-export)')
+          fname = next((i for i, l in enumerate(lines) if l.startswith(marker)), None)
+          if fname is None:
+              print('::warning::kallsyms_on_each_symbol tidak ada; patch dilewati')
+              raise SystemExit(0)
+          if any('EXPORT_SYMBOL_GPL(kallsyms_on_each_symbol)' in l for l in lines):
+              print('Sudah di-export; patch dilewati')
+              raise SystemExit(0)
+          start = next((i for i in range(fname - 1, -1, -1)
+                        if lines[i].strip() == '#ifdef CONFIG_LIVEPATCH'), None)
+          end = next((i for i in range(fname + 1, len(lines))
+                      if '#endif' in lines[i] and 'LIVEPATCH' in lines[i]), None)
+          if start is not None and end is not None:
+              del lines[end]
+              del lines[start]
+              fname = next(i for i, l in enumerate(lines) if l.startswith(marker))
+          close = next(i for i in range(fname, len(lines)) if lines[i] == '}')
+          lines.insert(close + 1, 'EXPORT_SYMBOL_GPL(kallsyms_on_each_symbol);')
+          open(path, 'w').write('\n'.join(lines) + '\n')
+          print('Patch: CONFIG_LIVEPATCH guard dilepas + EXPORT_SYMBOL_GPL ditambahkan')
           PY
 
       - name: Validasi defconfig
