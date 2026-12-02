@@ -73,13 +73,33 @@ on:
         required: false
         default: ""
         type: string
+      susfs:
+        description: "Aktifkan SuSFS (CONFIG_KSU_SUSFS)"
+        required: false
+        default: false
+        type: boolean
+      ksu_syscall_table:
+        description: "KernelSU pakai syscall table (sebaiknya Kprobes dimatikan)"
+        required: false
+        default: false
+        type: boolean
+      enable_modules:
+        description: "Aktifkan loadable kernel modules (CONFIG_MODULES)"
+        required: false
+        default: false
+        type: boolean
+      disable_kprobes:
+        description: "Matikan Kprobes (CONFIG_KPROBES)"
+        required: false
+        default: false
+        type: boolean
       config_enable:
-        description: "Config diaktifkan, pisah spasi (contoh: KSU SUSFS)"
+        description: "Lanjutan: config lain, nama tanpa CONFIG_, pisah spasi. Boleh kosong"
         required: false
         default: ""
         type: string
       config_disable:
-        description: "Config dimatikan, pisah spasi (contoh: KPROBES)"
+        description: "Lanjutan: config lain yang dimatikan. Boleh kosong"
         required: false
         default: ""
         type: string
@@ -133,6 +153,10 @@ jobs:
       LOCALVERSION: ${{ inputs.localversion }}
       CONFIG_ENABLE: ${{ inputs.config_enable }}
       CONFIG_DISABLE: ${{ inputs.config_disable }}
+      ENABLE_SUSFS: ${{ inputs.susfs && 'KSU_SUSFS' || '' }}
+      ENABLE_KSU_SYSCALL_TABLE: ${{ inputs.ksu_syscall_table && 'KSU_TAMPER_SYSCALL_TABLE' || '' }}
+      ENABLE_MODULES: ${{ inputs.enable_modules && 'MODULES' || '' }}
+      DISABLE_KPROBES: ${{ (inputs.disable_kprobes || inputs.ksu_syscall_table) && 'KPROBES' || '' }}
       INJECT_KERNELSU: ${{ inputs.inject_kernelsu && '1' || '0' }}
       KCFLAGS_INPUT: ${{ inputs.kcflags }}
       AK3_URL: ${{ inputs.ak3_url }}
@@ -343,11 +367,18 @@ jobs:
 
           # ---------- 5. Toggle config dari input ----------
           if [ "$INJECT_KERNELSU" = "1" ]; then
-            echo "Aktifkan CONFIG_KSU=y (dari inject KernelSU)"
+            echo "Aktifkan CONFIG_KSU=y + KALLSYMS/KALLSYMS_ALL (dibutuhkan KernelSU)"
             cfg -e KSU
+            cfg -e KALLSYMS
+            cfg -e KALLSYMS_ALL
           fi
-          [ -n "${CONFIG_ENABLE:-}" ] && apply_list enable  "$CONFIG_ENABLE"
-          [ -n "${CONFIG_DISABLE:-}" ] && apply_list disable "$CONFIG_DISABLE"
+
+          # Gabungkan pilihan checkbox dengan input lanjutan (teks bebas)
+          CONFIG_ENABLE="${CONFIG_ENABLE:-} ${ENABLE_SUSFS:-} ${ENABLE_KSU_SYSCALL_TABLE:-} ${ENABLE_MODULES:-}"
+          CONFIG_DISABLE="${CONFIG_DISABLE:-} ${DISABLE_KPROBES:-}"
+
+          [ -n "$CONFIG_ENABLE" ] && apply_list enable  "$CONFIG_ENABLE"
+          [ -n "$CONFIG_DISABLE" ] && apply_list disable "$CONFIG_DISABLE"
 
           # ---------- 6. LTO (deteksi gaya Kconfig) ----------
           case "$LTO" in thin|full|none) ;; *) echo "LTO tidak valid: $LTO" >&2; exit 1 ;; esac
@@ -377,6 +408,9 @@ jobs:
           echo "olddefconfig (gaya LTO: $LTO_STYLE)"
           make "${MAKE_ARGS[@]}" olddefconfig 2>&1 | tee -a "$BUILD_LOG"
           grep -E '^(# )?CONFIG_(LTO_NONE|LTO_CLANG|LTO_CLANG_FULL|LTO_CLANG_THIN|THINLTO|CFI_CLANG|COMPAT_VDSO)[ =]' "$OUT_DIR/.config" || true
+          if [ "$INJECT_KERNELSU" = "1" ]; then
+            echo "KernelSU -> CONFIG_KALLSYMS_ALL = $(cfg_state KALLSYMS_ALL)"
+          fi
           if [ "$LTO" = thin ] && ! grep -qE '^CONFIG_(LTO_CLANG_THIN|THINLTO)=y' "$OUT_DIR/.config"; then
             echo "Thin LTO tidak aktif setelah olddefconfig. Coba LTO=none." >&2; exit 1
           fi
