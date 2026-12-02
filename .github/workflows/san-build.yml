@@ -281,6 +281,27 @@ jobs:
           echo "value=$repo" >> "$GITHUB_OUTPUT"
           echo "Source repo: $repo"
 
+      - name: Cek branch source kernel
+        run: |
+          set -euo pipefail
+          repo="${{ steps.repo.outputs.value }}"
+          echo "Mengecek branch '$KERNEL_BRANCH' di $repo ..."
+          refs=$(git -c http.extraheader="AUTHORIZATION: bearer $GH_TOKEN" \
+            ls-remote --heads "https://github.com/${repo}.git" 2>/dev/null || true)
+          if [ -z "$refs" ]; then
+            echo "::warning::Tidak bisa ls-remote (repo private/token?). Lanjutkan ke checkout."
+            exit 0
+          fi
+          available=$(printf '%s\n' "$refs" | sed -E 's#.*refs/heads/##' | sort -u)
+          if printf '%s\n' "$available" | grep -Fxq "$KERNEL_BRANCH"; then
+            echo "Branch ditemukan: $KERNEL_BRANCH"
+          else
+            echo "::error::Branch '$KERNEL_BRANCH' tidak ditemukan di $repo."
+            echo "Branch tersedia (50 pertama):"
+            printf '%s\n' "$available" | head -50
+            exit 1
+          fi
+
       - name: Clone source kernel
         uses: actions/checkout@v6
         with:
