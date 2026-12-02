@@ -633,8 +633,8 @@ jobs:
           IMG=""
           for f in $CANDIDATES; do [ -f "$BOOT/$f" ] && IMG="$BOOT/$f" && break; done
           [ -n "$IMG" ] || { echo "::error::Binary Image tidak ditemukan di $BOOT"; exit 1; }
-          echo "IMG_PATH=$(pwd)/$IMG" >> "$GITHUB_ENV"
-          echo "DTBO_PATH=$(pwd)/$BOOT/dtbo.img" >> "$GITHUB_ENV"
+          echo "IMG_PATH=$IMG" >> "$GITHUB_ENV"
+          echo "DTBO_PATH=$BOOT/dtbo.img" >> "$GITHUB_ENV"
           echo "BUILD_TIME=$BUILD_TIME" >> "$GITHUB_ENV"
           echo "Image: $IMG | durasi: ${BUILD_TIME}s"
 
