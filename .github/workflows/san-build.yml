@@ -69,12 +69,12 @@ on:
         default: ""
         type: string
       config_enable:
-        description: Config diaktifkan, pisah spasi (contoh: KSU SUSFS)
+        description: "Config diaktifkan, pisah spasi (contoh: KSU SUSFS)"
         required: false
         default: ""
         type: string
       config_disable:
-        description: Config dimatikan, pisah spasi (contoh: KPROBES)
+        description: "Config dimatikan, pisah spasi (contoh: KPROBES)"
         required: false
         default: ""
         type: string
