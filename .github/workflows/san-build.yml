@@ -141,10 +141,27 @@ jobs:
       CCACHE_DIR: /home/runner/.cache/ccache
 
     steps:
+      - name: Normalisasi repo source kernel
+        id: repo
+        env:
+          INPUT_REPO: ${{ inputs.kernel_repo }}
+        run: |
+          set -euo pipefail
+          repo="$INPUT_REPO"
+          repo="${repo#https://github.com/}"
+          repo="${repo#http://github.com/}"
+          repo="${repo#git@github.com:}"
+          repo="${repo#github.com/}"
+          repo="${repo%.git}"
+          repo="${repo%/}"
+          [ -n "$repo" ] || repo="${{ github.repository }}"
+          echo "value=$repo" >> "$GITHUB_OUTPUT"
+          echo "Source repo: $repo"
+
       - name: Checkout kernel source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
-          repository: ${{ inputs.kernel_repo || github.repository }}
+          repository: ${{ steps.repo.outputs.value }}
           ref: ${{ inputs.branch }}
           fetch-depth: 1
 
@@ -212,7 +229,7 @@ jobs:
           echo "Toolchain: $("$bin/clang" --version | head -n 1)"
 
       - name: Cache ccache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/ccache
           key: ccache-${{ inputs.defconfig }}-${{ inputs.lto }}-${{ inputs.polly }}-${{ github.sha }}
@@ -450,7 +467,7 @@ jobs:
 
       - name: Upload flashable ZIP
         if: inputs.pack
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ${{ inputs.zip_name || format('kernel-{0}', github.run_number) }}
           path: ${{ steps.build.outputs.zip_path }}
@@ -458,8 +475,10 @@ jobs:
 
       - name: Upload build log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: build-log-${{ github.run_number }}
-          path: ${{ github.workspace }}/**/build.log
+          path: |
+            ${{ github.workspace }}/build.log
+            ${{ github.workspace }}/**/build.log
           if-no-files-found: warn
