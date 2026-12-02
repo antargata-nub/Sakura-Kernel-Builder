@@ -21,6 +21,11 @@ on:
         required: true
         default: manual
         type: string
+      kernel_repo:
+        description: "Repo source kernel (kosong = repo tempat workflow ini)"
+        required: false
+        default: ""
+        type: string
       branch:
         description: Branch source kernel
         required: true
@@ -139,6 +144,7 @@ jobs:
       - name: Checkout kernel source
         uses: actions/checkout@v4
         with:
+          repository: ${{ inputs.kernel_repo || github.repository }}
           ref: ${{ inputs.branch }}
           fetch-depth: 1
 
