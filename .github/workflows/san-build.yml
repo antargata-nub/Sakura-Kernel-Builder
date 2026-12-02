@@ -9,6 +9,7 @@
 #   - Multi toolchain (ZyC/Proton/AOSP/GF/System clang/custom) + pilihan runner
 #   - Auto-detect versi kernel, patch kompatibilitas, fragment config
 #   - KernelSU: SATU metode saja (setup.sh manipvlator | bash -s main)
+#   - Patch EXPORT_SYMBOL_GPL(kallsyms_on_each_symbol) di kernel/kallsyms.c
 #   - Semua config KSU diambil dari defconfig/source kernel (tidak diubah workflow)
 #   - AnyKernel3, GitHub Release, Telegram (log + hasil ZIP)
 #   - Manager APK tidak disertakan (di-handle manual)
@@ -440,6 +441,29 @@ jobs:
               echo "Patch yylloc: $f"
             fi
           done
+
+      - name: Patch export kallsyms_on_each_symbol
+        if: ${{ inputs.inject_ksu }}
+        run: |
+          set -euo pipefail
+          cd "$KERNEL_DIR"
+          if grep -Rqs 'EXPORT_SYMBOL.*kallsyms_on_each_symbol' kernel/ 2>/dev/null; then
+            echo "kallsyms_on_each_symbol sudah di-export, lewati"
+            exit 0
+          fi
+          python3 - <<'PY'
+          path = 'kernel/kallsyms.c'
+          src = open(path).read()
+          marker = 'int kallsyms_on_each_symbol('
+          if marker in src and 'EXPORT_SYMBOL_GPL(kallsyms_on_each_symbol)' not in src:
+              i = src.index(marker)
+              j = src.index('\n}\n', i) + 3
+              src = src[:j] + '\nEXPORT_SYMBOL_GPL(kallsyms_on_each_symbol);\n' + src[j:]
+              open(path, 'w').write(src)
+              print('Patch diterapkan: EXPORT_SYMBOL_GPL(kallsyms_on_each_symbol)')
+          else:
+              print('Patch dilewati (fungsi tidak ada / sudah di-export)')
+          PY
 
       - name: Validasi defconfig
         run: |
