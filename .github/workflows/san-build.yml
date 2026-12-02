@@ -1,177 +1,286 @@
 # =====================================================================
-# 💫 GitHub Actions Workflow — Build Kernel
-# Dikonversi dari build-defconfig.sh (Michikoextv2)
-#
+# 💫 GitHub Actions Workflow — Build Kernel Universal (dari build-defconfig.sh)
+# =====================================================================
 # CARA PAKAI:
-#   Copy file ini ke -> <repo kernel>/.github/workflows/build-kernel.yml
-#   Lalu jalankan lewat tab Actions -> "build-kernel (defconfig)" -> Run workflow.
+#   Copy ke <repo builder>/.github/workflows/build-kernel.yml
+#   Isi Secrets: BOT_TOKEN, CHAT_ID (opsional, untuk notifikasi Telegram)
 #
-# Tidak memerlukan script .sh lagi: seluruh logika build ada di sini.
-# Output: artifact ZIP flashable + build.log + ringkasan di halaman workflow.
+# Fitur utama:
+#   - Multi toolchain (ZyC/Proton/AOSP/GF/System clang/custom) + pilihan runner
+#   - Auto-detect versi kernel, patch kompatibilitas, fragment config
+#   - KernelSU: SATU metode saja (setup.sh manipvlator | bash -s main)
+#   - Semua config KSU diambil dari defconfig/source kernel (tidak diubah workflow)
+#   - AnyKernel3, manager APK, GitHub Release, Telegram (log + hasil)
 # =====================================================================
 
-name: build-kernel (defconfig)
-run-name: "build ${{ inputs.build_id }} — ${{ inputs.defconfig }}"
+name: Build Kernel Universal
+run-name: "build ${{ inputs.kernel_name }} — ${{ inputs.defconfig }}"
 
 on:
   workflow_dispatch:
     inputs:
-      build_id:
-        description: Label bebas untuk run ini
-        required: true
-        default: manual
-        type: string
       kernel_repo:
-        description: "Repo source kernel (kosong = repo tempat workflow ini)"
+        description: "URL repo source kernel (atau owner/repo; kosong = repo tempat workflow)"
         required: false
         default: ""
         type: string
-      branch:
-        description: Branch source kernel
+      kernel_branch:
+        description: "Branch source kernel"
         required: true
-        default: main
+        default: "old/main-dynamic"
         type: string
       defconfig:
-        description: Defconfig (relatif terhadap arch/arm64/configs/)
+        description: "Defconfig dasar, relatif ke arch/<arch>/configs"
         required: true
-        default: vendor/lavender-perf_defconfig
+        default: "vendor/lavender-perf_defconfig"
+        type: string
+      fragment:
+        description: "Fragment config, pisah spasi (kosongkan bila tidak ada)"
+        required: false
+        default: ""
+        type: string
+      kernel_name:
+        description: "Nama kernel (untuk penamaan file)"
+        required: true
+        default: "san-kernel"
+        type: string
+      codename:
+        description: "Codename device (contoh: lavender, surya, ginkgo)"
+        required: true
+        default: "lavender"
+        type: string
+      target_arch:
+        description: "Arsitektur target"
+        required: true
+        default: arm64
+        type: choice
+        options: [arm64, arm]
+      runner:
+        description: "OS runner (ubuntu-22.04 untuk clang 11-13 / kernel 4.4/4.9)"
+        required: true
+        default: ubuntu-22.04
+        type: choice
+        options: [ubuntu-24.04, ubuntu-22.04]
+      compiler:
+        description: "Pilih compiler / toolchain"
+        required: true
+        default: zyc-clang-14
+        type: choice
+        options:
+          - zyc-clang-20
+          - zyc-clang-19
+          - zyc-clang-18
+          - zyc-clang-17
+          - zyc-clang-16
+          - zyc-clang-15
+          - zyc-clang-14
+          - zyc-clang-13
+          - zyc-clang-12
+          - zyc-clang-11
+          - proton-clang-13
+          - aosp-clang-r41637b
+          - greenforce-clang
+          - clang-22
+          - clang-21
+          - clang-20
+          - clang-19
+          - clang-18
+          - clang-17
+          - clang-16
+          - clang-15
+          - clang-14
+          - clang-13
+          - clang-12
+          - clang-11
+          - custom
+      clang_custom_url:
+        description: "Hanya untuk compiler=custom: URL archive (.tar.gz/.tar.xz/.tar.zst/.zip) atau git repo"
+        required: false
+        default: ""
+        type: string
+      clang_custom_branch:
+        description: "Hanya untuk custom + git repo: branch/tag (opsional)"
+        required: false
+        default: ""
         type: string
       lto:
-        description: Mode LTO
+        description: "Mode LTO"
         required: true
         default: thin
         type: choice
         options: [thin, full, none]
       polly:
-        description: Level optimasi Polly
+        description: "Level optimasi Polly"
         required: true
         default: none
         type: choice
         options: [none, basic, medium, full]
-      clean:
-        description: Hapus folder out/ sebelum build
-        required: false
-        default: true
-        type: boolean
-      pack:
-        description: Buat flashable ZIP dengan AnyKernel3
-        required: false
-        default: true
-        type: boolean
-      compress_image:
-        description: Kompres Image ke Image.xz (matikan untuk Image.gz-dtb)
-        required: false
-        default: true
-        type: boolean
-      zip_name:
-        description: Nama ZIP (kosong = otomatis dengan tanggal)
-        required: false
-        default: ""
-        type: string
-      localversion:
-        description: LOCALVERSION tanpa tanda '-' (kosong = tidak dipakai)
-        required: false
-        default: ""
-        type: string
-      susfs:
-        description: "Aktifkan SuSFS (CONFIG_KSU_SUSFS)"
-        required: false
-        default: false
-        type: boolean
-      ksu_syscall_table:
-        description: "KernelSU pakai syscall table (sebaiknya Kprobes dimatikan)"
-        required: false
-        default: false
-        type: boolean
-      enable_modules:
-        description: "Aktifkan loadable kernel modules (CONFIG_MODULES)"
-        required: false
-        default: false
-        type: boolean
-      disable_kprobes:
-        description: "Matikan Kprobes (CONFIG_KPROBES)"
-        required: false
-        default: false
-        type: boolean
-      config_enable:
-        description: "Lanjutan: config lain, nama tanpa CONFIG_, pisah spasi. Boleh kosong"
-        required: false
-        default: ""
-        type: string
-      config_disable:
-        description: "Lanjutan: config lain yang dimatikan. Boleh kosong"
-        required: false
-        default: ""
-        type: string
-      inject_kernelsu:
-        description: Inject KernelSU otomatis via setup.sh (dan aktifkan CONFIG_KSU)
-        required: false
-        default: true
-        type: boolean
       kcflags:
-        description: Override KCFLAGS (kosong = pakai level Polly di atas)
+        description: "KCFLAGS dasar (default -Wno-error agar warning tidak menggagalkan build)"
+        required: false
+        default: "-Wno-error"
+        type: string
+      extra_make_args:
+        description: "Argumen make tambahan, pisah spasi (mis. LLVM_IAS=0)"
+        required: false
+        default: ""
+        type: string
+      jobs:
+        description: "Jumlah parallel job make (kosong = nproc; pakai 2-4 kalau OOM)"
+        required: false
+        default: ""
+        type: string
+      clean:
+        description: "Hapus folder out/ sebelum build"
+        required: false
+        default: true
+        type: boolean
+      # KernelSU: hanya satu metode (setup.sh manipvlator).
+      # Semua config KSU diambil dari defconfig/source kernel kamu sendiri:
+      #   CONFIG_KSU=y
+      #   CONFIG_KSU_TAMPER_SYSCALL_TABLE=y            (metode syscall)
+      #   atau: CONFIG_KSU_HACK_ARM64_BRANCH_LINK=y    (metode branch link)
+      #   # CONFIG_KPROBES is not set
+      #   CONFIG_KSU_SUSFS=y                           (opsional, butuh SusFS di source)
+      #   CONFIG_KALLSYMS_ALL=y                        (dibutuhkan kallsyms_on_each_symbol)
+      inject_ksu:
+        description: "Integrasi KernelSU via setup.sh manipvlator (matikan jika source sudah ada)"
+        required: false
+        default: true
+        type: boolean
+      manager_auto:
+        description: "Sertakan APK manager KernelSU resmi"
+        required: true
+        default: true
+        type: boolean
+      mgr_extra:
+        description: "Manager ekstra, pisah koma: original,next,rksu,kowsu"
+        required: false
+        default: ""
+        type: string
+      build_ak3:
+        description: "Kemas flashable ZIP dengan AnyKernel3"
+        required: true
+        default: true
+        type: boolean
+      ak3_repo:
+        description: "Repo AnyKernel3 (kosong = osm0sis/AnyKernel3 plus penyesuaian otomatis)"
         required: false
         default: ""
         type: string
       ak3_url:
-        description: URL ZIP AnyKernel3 (kosong = git clone dari ak3_repo)
+        description: "Alternatif: URL ZIP AnyKernel3 (mengabaikan ak3_repo)"
         required: false
         default: ""
         type: string
-      ak3_repo:
-        description: Repo AnyKernel3 bila ak3_url kosong
+      ak3_block:
+        description: "Path partisi boot untuk anykernel.sh"
         required: false
-        default: https://github.com/antargata-nub/AK3-lavender.git
+        default: "/dev/block/bootdevice/by-name/boot"
         type: string
-      ak3_branch:
-        description: Branch AnyKernel3
+      ak3_slot:
+        description: "Device A/B slot"
         required: false
-        default: san-kernel
-        type: string
-      toolchain_url:
-        description: URL tarball clang (kosong = clang bawaan runner)
-        required: false
-        default: ""
-        type: string
+        default: "0"
+        type: choice
+        options: ["0", "1", auto]
+      publish_release:
+        description: "Publikasikan hasil ke GitHub Release"
+        required: true
+        default: false
+        type: boolean
 
 permissions:
-  contents: read
+  contents: write
+  actions: read
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 180
-
     env:
-      DEFCONFIG: ${{ inputs.defconfig }}
-      LTO: ${{ inputs.lto }}
+      KERNEL_SOURCE: ${{ inputs.kernel_repo }}
+      KERNEL_BRANCH: ${{ inputs.kernel_branch }}
+      KERNEL_CONFIG: ${{ inputs.defconfig }}
+      KERNEL_FRAGMENT: ${{ inputs.fragment }}
+      KERNEL_NAME: ${{ inputs.kernel_name }}
+      CODENAME: ${{ inputs.codename }}
+      TARGET_ARCH: ${{ inputs.target_arch }}
+      COMPILER: ${{ inputs.compiler }}
+      CLANG_CUSTOM_URL: ${{ inputs.clang_custom_url }}
+      CLANG_CUSTOM_BRANCH: ${{ inputs.clang_custom_branch }}
+      LTO_MODE: ${{ inputs.lto }}
       POLLY: ${{ inputs.polly }}
-      CLEAN: ${{ inputs.clean && '1' || '0' }}
-      PACK: ${{ inputs.pack && '1' || '0' }}
-      COMPRESS_IMAGE: ${{ inputs.compress_image && '1' || '0' }}
-      ZIP_NAME: ${{ inputs.zip_name }}
-      LOCALVERSION: ${{ inputs.localversion }}
-      CONFIG_ENABLE: ${{ inputs.config_enable }}
-      CONFIG_DISABLE: ${{ inputs.config_disable }}
-      ENABLE_SUSFS: ${{ inputs.susfs && 'KSU_SUSFS' || '' }}
-      ENABLE_KSU_SYSCALL_TABLE: ${{ inputs.ksu_syscall_table && 'KSU_TAMPER_SYSCALL_TABLE' || '' }}
-      ENABLE_MODULES: ${{ inputs.enable_modules && 'MODULES' || '' }}
-      DISABLE_KPROBES: ${{ (inputs.disable_kprobes || inputs.ksu_syscall_table) && 'KPROBES' || '' }}
-      INJECT_KERNELSU: ${{ inputs.inject_kernelsu && '1' || '0' }}
       KCFLAGS_INPUT: ${{ inputs.kcflags }}
-      AK3_URL: ${{ inputs.ak3_url }}
+      EXTRA_MAKE_ARGS: ${{ inputs.extra_make_args }}
+      JOBS: ${{ inputs.jobs }}
+      CLEAN: ${{ inputs.clean && '1' || '0' }}
+      INJECT_KSU: ${{ inputs.inject_ksu && '1' || '0' }}
+      MANAGER_AUTO: ${{ inputs.manager_auto }}
+      MGR_EXTRA: ${{ inputs.mgr_extra }}
+      BUILD_AK3: ${{ inputs.build_ak3 && '1' || '0' }}
       AK3_REPO: ${{ inputs.ak3_repo }}
-      AK3_BRANCH: ${{ inputs.ak3_branch }}
-      CCACHE_DIR: /home/runner/.cache/ccache
+      AK3_URL: ${{ inputs.ak3_url }}
+      AK3_BLOCK: ${{ inputs.ak3_block }}
+      AK3_SLOT: ${{ inputs.ak3_slot }}
+      BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+      CHAT_ID: ${{ secrets.CHAT_ID }}
+      GH_TOKEN: ${{ github.token }}
+      KBUILD_BUILD_USER: github-actions
+      KBUILD_BUILD_HOST: ci
 
     steps:
+      - name: Catat waktu mulai
+        run: echo "START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Telegram - siapkan helper
+        if: ${{ env.BOT_TOKEN != '' && env.CHAT_ID != '' }}
+        run: |
+          cat > /tmp/tg.sh <<'EOF'
+          API="https://api.telegram.org/bot${BOT_TOKEN}"
+          tg_msg() {
+            curl -sS -X POST "$API/sendMessage" \
+              --data-urlencode chat_id="$CHAT_ID" \
+              --data-urlencode text="$1" \
+              -d disable_web_page_preview=true -o /tmp/tg_resp.json || true
+            jq -e '.ok' /tmp/tg_resp.json >/dev/null 2>&1 \
+              || echo "::warning::Telegram menolak pesan: $(cat /tmp/tg_resp.json 2>/dev/null)"
+          }
+          tg_file() {
+            local sz
+            sz=$(stat -c %s "$1")
+            if [ "$sz" -gt 49000000 ]; then
+              tg_msg "File $(basename "$1") terlalu besar untuk Telegram ($((sz/1048576)) MB). Ambil dari Release atau Artifacts."
+              return 0
+            fi
+            curl -sS -X POST "$API/sendDocument" \
+              -F chat_id="$CHAT_ID" -F document=@"$1" -F caption="$2" -o /tmp/tg_resp.json || true
+            jq -e '.ok' /tmp/tg_resp.json >/dev/null 2>&1 \
+              || echo "::warning::Telegram menolak file: $(cat /tmp/tg_resp.json 2>/dev/null)"
+          }
+          EOF
+
+      - name: Telegram - build dimulai
+        if: ${{ env.BOT_TOKEN != '' && env.CHAT_ID != '' }}
+        continue-on-error: true
+        run: |
+          source /tmp/tg.sh
+          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          tg_msg "🚀 Build Dimulai
+          - Kernel   : ${KERNEL_NAME} (${CODENAME})
+          - Source   : ${KERNEL_SOURCE:-repo ini} @ ${KERNEL_BRANCH}
+          - Config   : ${KERNEL_CONFIG} ${KERNEL_FRAGMENT}
+          - Arch     : ${TARGET_ARCH}
+          - Compiler : ${COMPILER}
+          - LTO      : ${LTO_MODE}
+          - KernelSU : $([ "$INJECT_KSU" = "1" ] && echo "inject (manipvlator)" || echo "dari source")
+          - Run      : ${RUN_URL}"
+
       - name: Normalisasi repo source kernel
         id: repo
-        env:
-          INPUT_REPO: ${{ inputs.kernel_repo }}
         run: |
           set -euo pipefail
-          repo="$INPUT_REPO"
+          repo="$KERNEL_SOURCE"
           repo="${repo#https://github.com/}"
           repo="${repo#http://github.com/}"
           repo="${repo#git@github.com:}"
@@ -182,116 +291,179 @@ jobs:
           echo "value=$repo" >> "$GITHUB_OUTPUT"
           echo "Source repo: $repo"
 
-      - name: Checkout kernel source
+      - name: Clone source kernel
         uses: actions/checkout@v6
         with:
           repository: ${{ steps.repo.outputs.value }}
-          ref: ${{ inputs.branch }}
+          ref: ${{ inputs.kernel_branch }}
+          path: kernel
           fetch-depth: 1
+          submodules: recursive
 
       - name: Deteksi source kernel
         run: |
           set -euo pipefail
-          is_tree() { [ -d "$1/arch/arm64/configs" ] && [ -d "$1/scripts" ] && [ -f "$1/Makefile" ]; }
-          detected=""
-          for cand in "${KERNEL_DIR:-}" "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE"/*; do
-            [ -n "$cand" ] && [ -d "$cand" ] || continue
+          is_tree() { [ -d "$1/arch/arm64/configs" ] || [ -d "$1/arch/arm/configs" ]; }
+          KERNEL_DIR=""
+          for cand in "$GITHUB_WORKSPACE/kernel" "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE"/*; do
+            [ -d "$cand" ] || continue
             d="$(cd "$cand" 2>/dev/null && pwd)" || continue
-            if is_tree "$d"; then detected="$d"; break; fi
+            if is_tree "$d"; then KERNEL_DIR="$d"; break; fi
           done
-          [ -n "$detected" ] || {
-            echo "Source kernel tidak ditemukan. Set env KERNEL_DIR di workflow." >&2
-            exit 1
-          }
-          echo "KERNEL_DIR=$detected" >> "$GITHUB_ENV"
-          echo "Kernel source: $detected"
+          [ -n "$KERNEL_DIR" ] || { echo "::error::Source kernel tidak ditemukan"; exit 1; }
+          echo "KERNEL_DIR=$KERNEL_DIR" >> "$GITHUB_ENV"
+          echo "KERNEL_COMMIT=$(git -C "$KERNEL_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)" >> "$GITHUB_ENV"
+          echo "Kernel source: $KERNEL_DIR"
 
-      - name: Install dependencies
+      - name: Install dependensi
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison flex libssl-dev libelf-dev ccache xz-utils \
-            zip unzip curl ca-certificates perl make \
-            clang lld llvm gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+            build-essential bc bison flex libssl-dev libelf-dev libncurses-dev \
+            cpio zip unzip jq python3 ccache git wget curl lsb-release \
+            software-properties-common gnupg patch device-tree-compiler \
+            u-boot-tools lz4 xz-utils rsync zstd \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
-      - name: Inject KernelSU (setup.sh)
-        env:
-          KSU_SETUP_URL: https://raw.githubusercontent.com/manipvlator/KernelSU/refs/heads/main/kernel/setup.sh
-          KSU_BRANCH: main
+      - name: Install compiler
         run: |
           set -euo pipefail
-          if [ "$INJECT_KERNELSU" != "1" ]; then
-            echo "Inject KernelSU dilewati (input inject_kernelsu = false)"
-            exit 0
-          fi
-          cd "$KERNEL_DIR"
-          echo "Menambahkan KernelSU (branch $KSU_BRANCH) ke $KERNEL_DIR ..."
-          curl -LSs "$KSU_SETUP_URL" | bash -s "$KSU_BRANCH"
-          if [ -d KernelSU ] || grep -Rqs 'CONFIG_KSU' drivers/Kconfig 2>/dev/null; then
-            echo "KernelSU berhasil di-inject"
-          else
-            echo "Peringatan: setup.sh selesai tapi tanda KernelSU tidak ditemukan" >&2
-          fi
+          mkdir -p toolchain/clang
+          case "$COMPILER" in
+            zyc-clang-*)
+              V="${COMPILER#zyc-clang-}"
+              URL=$(curl -s "https://api.github.com/repos/ZyCromerZ/Clang/releases" | jq -r --arg v "$V" '
+                [ .[] | .assets[]? | select(.name | (contains($v) or contains("-$v.")) and (endswith(".tar.xz") or endswith(".tar.gz") or endswith(".tar.zst"))) ] | .[0].browser_download_url // empty
+              ')
+              if [ -z "$URL" ] || [ "$URL" = "null" ]; then
+                URL=$(curl -s "https://api.github.com/repos/ZyCromerZ/Clang/releases/latest" | jq -r --arg v "$V" '
+                  [ .assets[]? | select(.name | (contains($v) or contains("-$v.")) and (endswith(".tar.xz") or endswith(".tar.gz") or endswith(".tar.zst"))) ] | .[0].browser_download_url // empty
+                ')
+              fi
+              [ -n "$URL" ] && [ "$URL" != "null" ] || { echo "::error::Gagal cari URL ZyC Clang v$V"; exit 1; }
+              echo "Mengunduh: $URL"
+              case "$URL" in
+                *.tar.xz)        curl -fLsS "$URL" | tar -xJ -C toolchain/clang ;;
+                *.tar.gz|*.tgz)  curl -fLsS "$URL" | tar -xz -C toolchain/clang ;;
+                *.tar.zst)       curl -fLsS "$URL" | tar --zstd -x -C toolchain/clang ;;
+                *)               curl -fLsS "$URL" | tar -x -C toolchain/clang ;;
+              esac
+              ;;
+            proton-clang-13)
+              git clone --depth=1 https://github.com/kdrag0n/proton-clang.git toolchain/clang ;;
+            aosp-clang-r41637b)
+              git clone --depth=1 https://github.com/PoomSmart/aosp-clang.git -b r41637b toolchain/clang || \
+              git clone --depth=1 https://github.com/aosp-realm/clang-r41637b.git toolchain/clang ;;
+            greenforce-clang)
+              git clone --depth=1 https://github.com/GreenForce-Project/greenforce_clang.git toolchain/clang || \
+              git clone --depth=1 https://github.com/StatiXOS/android_prebuilts_clang_host_linux-x86_clang-r41637b.git toolchain/clang ;;
+            custom)
+              [ -n "$CLANG_CUSTOM_URL" ] || { echo "::error::compiler=custom tapi URL kosong"; exit 1; }
+              case "$CLANG_CUSTOM_URL" in
+                *.tar.gz|*.tgz) curl -fLsS "$CLANG_CUSTOM_URL" | tar -xz -C toolchain/clang ;;
+                *.tar.xz)       curl -fLsS "$CLANG_CUSTOM_URL" | tar -xJ -C toolchain/clang ;;
+                *.tar.zst)      curl -fLsS "$CLANG_CUSTOM_URL" | tar --zstd -x -C toolchain/clang ;;
+                *.zip)
+                  curl -fLsS -o /tmp/toolchain.zip "$CLANG_CUSTOM_URL"
+                  unzip -q /tmp/toolchain.zip -d toolchain/clang ;;
+                *)
+                  if [ -n "$CLANG_CUSTOM_BRANCH" ]; then
+                    git clone --depth=1 -b "$CLANG_CUSTOM_BRANCH" "$CLANG_CUSTOM_URL" toolchain/clang
+                  else
+                    git clone --depth=1 "$CLANG_CUSTOM_URL" toolchain/clang
+                  fi ;;
+              esac
+              ;;
+            clang-*)
+              V="${COMPILER#clang-}"
+              if ! sudo apt-get install -y --no-install-recommends "clang-$V" "lld-$V" "llvm-$V"; then
+                wget -q https://apt.llvm.org/llvm.sh
+                chmod +x llvm.sh
+                sudo ./llvm.sh "$V" all || { echo "::error::clang-$V tidak tersedia"; exit 1; }
+              fi
+              echo "/usr/lib/llvm-$V/bin" >> "$GITHUB_PATH"
+              exit 0
+              ;;
+          esac
 
-      - name: Toolchain dari URL (opsional)
-        env:
-          TOOLCHAIN_URL: ${{ inputs.toolchain_url }}
+          CLANG_BIN=$(find "$PWD/toolchain/clang" -maxdepth 4 -type f -name clang -print -quit | xargs -r dirname)
+          [ -n "$CLANG_BIN" ] || { echo "::error::Binary clang tidak ditemukan"; exit 1; }
+          echo "$CLANG_BIN" >> "$GITHUB_PATH"
+          echo "Toolchain: $CLANG_BIN"
+
+      - name: Cek toolchain
         run: |
           set -euo pipefail
-          if [ -z "$TOOLCHAIN_URL" ]; then
-            echo "Memakai clang bawaan runner: $(clang --version | head -n 1)"
-            exit 0
-          fi
-          dest="$RUNNER_TEMP/toolchain"
-          mkdir -p "$dest/src"
-          curl -fL --retry 5 --retry-delay 2 -o "$dest/tc.tgz" "$TOOLCHAIN_URL"
-          tar -C "$dest/src" -xf "$dest/tc.tgz"
-          bin="$(find "$dest/src" -type f -name clang -printf '%h\n' -quit)"
-          [ -n "$bin" ] || { echo "clang tidak ditemukan di arsip toolchain" >&2; exit 1; }
-          echo "$bin" >> "$GITHUB_PATH"
-          echo "CLANG_BIN=$bin/clang" >> "$GITHUB_ENV"
-          echo "Toolchain: $("$bin/clang" --version | head -n 1)"
+          missing=0
+          for t in clang ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-strip \
+                   aarch64-linux-gnu-gcc arm-linux-gnueabi-gcc; do
+            if command -v "$t" >/dev/null; then echo "ok      $t -> $(command -v "$t")"
+            else echo "::error::Tidak ditemukan: $t"; missing=1; fi
+          done
+          [ "$missing" = 0 ] || exit 1
+          clang --version | head -1
+          ld.lld --version
 
       - name: Cache ccache
         uses: actions/cache@v6
         with:
           path: ~/.cache/ccache
-          key: ccache-${{ inputs.defconfig }}-${{ inputs.lto }}-${{ inputs.polly }}-${{ github.sha }}
+          key: ccache-${{ inputs.defconfig }}-${{ inputs.compiler }}-${{ inputs.lto }}-${{ github.sha }}
           restore-keys: |
-            ccache-${{ inputs.defconfig }}-${{ inputs.lto }}-${{ inputs.polly }}-
-            ccache-${{ inputs.defconfig }}-
+            ccache-${{ inputs.defconfig }}-${{ inputs.compiler }}-${{ inputs.lto }}-
+            ccache-${{ inputs.defconfig }}-${{ inputs.compiler }}-
+
+      - name: Deteksi versi kernel + patch kompatibilitas
+        run: |
+          set -euo pipefail
+          cd "$KERNEL_DIR"
+          V=$(sed -n 's/^VERSION *= *//p' Makefile | head -n1 | tr -d ' ')
+          P=$(sed -n 's/^PATCHLEVEL *= *//p' Makefile | head -n1 | tr -d ' ')
+          S=$(sed -n 's/^SUBLEVEL *= *//p' Makefile | head -n1 | tr -d ' ')
+          echo "KVER=${V}.${P}" >> "$GITHUB_ENV"
+          echo "KFULL=${V}.${P}.${S}" >> "$GITHUB_ENV"
+          echo "Versi kernel: ${V}.${P}.${S}"
+          for f in scripts/dtc/dtc-lexer.lex.c_shipped scripts/dtc/dtc-lexer.l; do
+            if [ -f "$f" ] && grep -q '^YYLTYPE yylloc;' "$f"; then
+              sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/' "$f"
+              echo "Patch yylloc: $f"
+            fi
+          done
+
+      - name: Validasi defconfig
+        run: |
+          set -euo pipefail
+          CFG_DIR="$KERNEL_DIR/arch/${TARGET_ARCH}/configs"
+          [ -f "$CFG_DIR/$KERNEL_CONFIG" ] || { echo "::error::$CFG_DIR/$KERNEL_CONFIG tidak ada"; exit 1; }
+
+      - name: Integrasi KernelSU (setup.sh manipvlator)
+        if: ${{ inputs.inject_ksu }}
+        run: |
+          set -euo pipefail
+          cd "$KERNEL_DIR"
+          if [ -d drivers/kernelsu ] || [ -d KernelSU ] || grep -qi kernelsu drivers/Kconfig drivers/Makefile 2>/dev/null; then
+            echo "::error::Source sudah memuat KernelSU! Matikan input inject_ksu."
+            exit 1
+          fi
+          echo "Menjalankan setup.sh manipvlator (branch main)..."
+          curl -LSs "https://raw.githubusercontent.com/manipvlator/KernelSU/refs/heads/main/kernel/setup.sh" | bash -s main
+          echo "KernelSU berhasil di-integrasi. Config KSU diambil dari defconfig source kamu."
 
       - name: Generate config + build kernel
         id: build
         run: |
           set -euo pipefail
-
-          # ---------- 1. Lokasi source kernel ----------
-          is_tree() { [ -d "$1/arch/arm64/configs" ] && [ -d "$1/scripts" ] && [ -f "$1/Makefile" ]; }
-          KERNEL_DIR=""
-          for cand in "${KERNEL_DIR:-}" "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE"/*; do
-            [ -n "$cand" ] && [ -d "$cand" ] || continue
-            d="$(cd "$cand" 2>/dev/null && pwd)" || continue
-            if is_tree "$d"; then KERNEL_DIR="$d"; break; fi
-          done
-          [ -n "$KERNEL_DIR" ] || {
-            echo "Source kernel tidak ditemukan. Set env KERNEL_DIR di workflow." >&2
-            exit 1
-          }
           cd "$KERNEL_DIR"
-          echo "Kernel source: $KERNEL_DIR"
           OUT_DIR="$KERNEL_DIR/out"
-          BUILD_LOG="$KERNEL_DIR/build.log"
+          BUILD_LOG="$KERNEL_DIR/build-full.log"
           : > "$BUILD_LOG"
+          exec > >(tee -a "$BUILD_LOG") 2>&1
 
-          # ---------- 2. Toolchain ----------
+          # ---- toolchain & argumen make ----
           CLANG_BIN="${CLANG_BIN:-$(command -v clang)}"
-          [ -n "$CLANG_BIN" ] && [ -x "$CLANG_BIN" ] || {
-            echo "clang tidak ditemukan" >&2; exit 1; }
           TOOL_BIN="$(dirname "$CLANG_BIN")"
           if command -v ccache >/dev/null 2>&1; then
-            wrap="$RUNNER_TEMP/ccache-wrap"
-            mkdir -p "$wrap"
+            wrap="$RUNNER_TEMP/ccache-wrap"; mkdir -p "$wrap"
             printf '#!/bin/sh\nexec ccache "%s" "$@"\n' "$CLANG_BIN" > "$wrap/clang"
             chmod +x "$wrap/clang"
             CC=clang
@@ -301,218 +473,249 @@ jobs:
             CC="$CLANG_BIN"
             export PATH="$TOOL_BIN:$PATH"
           fi
-          for t in ld.lld llvm-ar llvm-nm llvm-strip llvm-objcopy llvm-objdump llvm-readelf; do
-            command -v "$t" >/dev/null 2>&1 || { echo "Tool LLVM tidak ada: $t" >&2; exit 1; }
-          done
-          echo "Clang: $("$CLANG_BIN" --version | head -n 1)"
-
-          CROSS_COMPILE="${CROSS_COMPILE:-aarch64-linux-gnu-}"
-          CROSS_COMPILE_ARM32="${CROSS_COMPILE_ARM32:-arm-linux-gnueabi-}"
-          CLANG_TRIPLE="${CLANG_TRIPLE:-aarch64-linux-gnu-}"
+          export ARCH="$TARGET_ARCH" SUBARCH="$TARGET_ARCH"
 
           MAKE_ARGS=(
-            O="$OUT_DIR"
-            ARCH=arm64
-            CC="$CC"
-            LD=ld.lld
-            AR=llvm-ar
-            NM=llvm-nm
-            STRIP=llvm-strip
-            OBJCOPY=llvm-objcopy
-            OBJDUMP=llvm-objdump
-            READELF=llvm-readelf
-            LLVM=1
-            LLVM_IAS=1
-            CLANG_TRIPLE="$CLANG_TRIPLE"
-            CROSS_COMPILE="$CROSS_COMPILE"
-            CROSS_COMPILE_ARM32="$CROSS_COMPILE_ARM32"
+            O="$OUT_DIR" ARCH="$TARGET_ARCH" SUBARCH="$TARGET_ARCH"
+            CC="$CC" LD=ld.lld AR=llvm-ar NM=llvm-nm
+            OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip
           )
-          [ -n "${LOCALVERSION:-}" ] && MAKE_ARGS+=("LOCALVERSION=-$LOCALVERSION")
-          export KBUILD_BUILD_HOST=github-actions
-          export KBUILD_BUILD_USER=runner
-
-          # ---------- 3. Bersihkan out/ ----------
-          if [ "$CLEAN" = "1" ]; then
-            echo "Clean build: hapus $OUT_DIR"
-            rm -rf "$OUT_DIR"
+          if [ "$TARGET_ARCH" = arm64 ]; then
+            MAKE_ARGS+=(
+              CROSS_COMPILE=aarch64-linux-gnu-
+              CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+              CLANG_TRIPLE=aarch64-linux-gnu-
+            )
           else
-            echo "Incremental build: out/ dipertahankan"
+            MAKE_ARGS+=(CROSS_COMPILE=arm-linux-gnueabi- CLANG_TRIPLE=arm-linux-gnueabi-)
           fi
+
+          KCFLAGS_COMBINED="${KCFLAGS_INPUT:-}"
+          case "$POLLY" in
+            none)   ;;
+            basic)  KCFLAGS_COMBINED="$KCFLAGS_COMBINED -mllvm -polly" ;;
+            medium) KCFLAGS_COMBINED="$KCFLAGS_COMBINED -mllvm -polly -mllvm -polly-vectorizer=stripmine" ;;
+            full)   KCFLAGS_COMBINED="$KCFLAGS_COMBINED -mllvm -polly -mllvm -polly-vectorizer=stripmine -mllvm -polly-parallel" ;;
+            *) echo "::error::POLLY tidak valid: $POLLY"; exit 1 ;;
+          esac
+          [ -n "$KCFLAGS_COMBINED" ] && MAKE_ARGS+=("KCFLAGS=$KCFLAGS_COMBINED")
+          if [ -n "${EXTRA_MAKE_ARGS:-}" ]; then
+            read -r -a extra_arr <<< "$EXTRA_MAKE_ARGS"
+            MAKE_ARGS+=("${extra_arr[@]}")
+          fi
+
+          cfg() { scripts/config --file "$OUT_DIR/.config" "$@"; }
+
+          # ---- bersihkan out/ ----
+          if [ "$CLEAN" = "1" ]; then echo "Clean build"; rm -rf "$OUT_DIR"; fi
           mkdir -p "$OUT_DIR"
 
-          # ---------- 4. Defconfig ----------
-          DEFCONFIG="${DEFCONFIG:-vendor/lavender-perf_defconfig}"
-          if [[ "$DEFCONFIG" = /* ]]; then DEFCONFIG_PATH="$DEFCONFIG"
-          else DEFCONFIG_PATH="$KERNEL_DIR/arch/arm64/configs/$DEFCONFIG"; fi
-          [ -f "$DEFCONFIG_PATH" ] || {
-            echo "Defconfig tidak ada: $DEFCONFIG_PATH" >&2
-            find "$KERNEL_DIR/arch/arm64/configs" -iname '*lavender*' >&2 || true
-            exit 1
-          }
-          echo "Defconfig: $DEFCONFIG"
-          make "${MAKE_ARGS[@]}" "$DEFCONFIG" 2>&1 | tee -a "$BUILD_LOG"
-
-          cfg() { "$KERNEL_DIR/scripts/config" --file "$OUT_DIR/.config" "$@"; }
-          cfg_state() { cfg --state "$1" 2>/dev/null || echo undef; }
-          apply_list() {
-            local mode="$1" list="${2:-}" n
-            list="${list//,/ }"
-            for n in $list; do
-              n="${n#CONFIG_}"
-              [ -z "$n" ] && continue
-              if [ "$mode" = enable ]; then echo "Enable  CONFIG_$n"; cfg -e "$n"
-              else echo "Disable CONFIG_$n"; cfg -d "$n"; fi
-            done
-          }
-
-          # ---------- 5. Toggle config dari input ----------
-          if [ "$INJECT_KERNELSU" = "1" ]; then
-            echo "Aktifkan CONFIG_KSU=y + KALLSYMS/KALLSYMS_ALL (dibutuhkan KernelSU)"
-            cfg -e KSU
-            cfg -e KALLSYMS
-            cfg -e KALLSYMS_ALL
-          fi
-
-          # Gabungkan pilihan checkbox dengan input lanjutan (teks bebas)
-          CONFIG_ENABLE="${CONFIG_ENABLE:-} ${ENABLE_SUSFS:-} ${ENABLE_KSU_SYSCALL_TABLE:-} ${ENABLE_MODULES:-}"
-          CONFIG_DISABLE="${CONFIG_DISABLE:-} ${DISABLE_KPROBES:-}"
-
-          [ -n "$CONFIG_ENABLE" ] && apply_list enable  "$CONFIG_ENABLE"
-          [ -n "$CONFIG_DISABLE" ] && apply_list disable "$CONFIG_DISABLE"
-
-          # ---------- 6. LTO (deteksi gaya Kconfig) ----------
-          case "$LTO" in thin|full|none) ;; *) echo "LTO tidak valid: $LTO" >&2; exit 1 ;; esac
-          echo "LTO: $LTO"
-          if grep -q 'config LTO_CLANG_THIN' "$KERNEL_DIR/arch/Kconfig"; then
-            LTO_STYLE=upstream
-            case "$LTO" in
-              thin) cfg -d LTO_NONE -d LTO_CLANG_FULL -e LTO_CLANG_THIN ;;
-              full) cfg -d LTO_NONE -d LTO_CLANG_THIN -e LTO_CLANG_FULL ;;
-              none) cfg -d LTO_CLANG_FULL -d LTO_CLANG_THIN
-                    grep -q 'config LTO_NONE' "$KERNEL_DIR/arch/Kconfig" && cfg -e LTO_NONE ;;
-            esac
+          # ---- defconfig + fragment ----
+          CFG_DIR="arch/${TARGET_ARCH}/configs"
+          FILES=("$CFG_DIR/$KERNEL_CONFIG")
+          for frag in $KERNEL_FRAGMENT; do
+            [ -n "$frag" ] && [ -f "$CFG_DIR/$frag" ] && FILES+=("$CFG_DIR/$frag")
+          done
+          if [ "${#FILES[@]}" -gt 1 ]; then
+            scripts/kconfig/merge_config.sh -m -O "$OUT_DIR" "${FILES[@]}"
           else
-            LTO_STYLE=legacy
-            case "$LTO" in
-              thin) cfg -e LTO_CLANG -e THINLTO ;;
-              full) cfg -e LTO_CLANG -d THINLTO ;;
-              none) cfg -d LTO_CLANG -d THINLTO ;;
-            esac
-          fi
-          if [ -z "$CROSS_COMPILE_ARM32" ]; then
-            echo "Tanpa ARM32: COMPAT_VDSO dimatikan"
-            cfg -d COMPAT_VDSO
+            make "${MAKE_ARGS[@]}" "$KERNEL_CONFIG"
           fi
 
-          # ---------- 7. Finalisasi config ----------
-          echo "olddefconfig (gaya LTO: $LTO_STYLE)"
-          make "${MAKE_ARGS[@]}" olddefconfig 2>&1 | tee -a "$BUILD_LOG"
-          grep -E '^(# )?CONFIG_(LTO_NONE|LTO_CLANG|LTO_CLANG_FULL|LTO_CLANG_THIN|THINLTO|CFI_CLANG|COMPAT_VDSO)[ =]' "$OUT_DIR/.config" || true
-          if [ "$INJECT_KERNELSU" = "1" ]; then
-            echo "KernelSU -> CONFIG_KALLSYMS_ALL = $(cfg_state KALLSYMS_ALL)"
-          fi
-          if [ "$LTO" = thin ] && ! grep -qE '^CONFIG_(LTO_CLANG_THIN|THINLTO)=y' "$OUT_DIR/.config"; then
-            echo "Thin LTO tidak aktif setelah olddefconfig. Coba LTO=none." >&2; exit 1
-          fi
-          if [ "$LTO" = full ]; then
-            if [ "$LTO_STYLE" = upstream ]; then p='^CONFIG_LTO_CLANG_FULL=y'; else p='^CONFIG_LTO_CLANG=y'; fi
-            grep -q "$p" "$OUT_DIR/.config" || { echo "Full LTO tidak aktif." >&2; exit 1; }
-          fi
-          for n in ${CONFIG_ENABLE//,/ }; do
-            n="${n#CONFIG_}"; echo "CONFIG_$n = $(cfg_state "$n")"
-          done
-          for n in ${CONFIG_DISABLE//,/ }; do
-            n="${n#CONFIG_}"; echo "CONFIG_$n = $(cfg_state "$n")"
-          done
+          # ---- kompatibilitas compiler ----
+          cfg -d CC_STACKPROTECTOR_STRONG || true
+          cfg -d INIT_STACK_ALL_ZERO || true
+          cfg -e INIT_STACK_NONE || true
 
-          # ---------- 8. Polly / KCFLAGS ----------
-          case "$POLLY" in
-            none)   KCFLAGS="" ;;
-            basic)  KCFLAGS="-mllvm -polly" ;;
-            medium) KCFLAGS="-mllvm -polly -mllvm -polly-vectorizer=stripmine" ;;
-            full)   KCFLAGS="-mllvm -polly -mllvm -polly-vectorizer=stripmine -mllvm -polly-parallel" ;;
-            *) echo "POLLY tidak valid: $POLLY" >&2; exit 1 ;;
+          # ---- LTO ----
+          case "$LTO_MODE" in
+            thin) cfg -e THINLTO -e LTO_CLANG_THIN -d LTO_CLANG_FULL ;;
+            full) cfg -e LTO_CLANG -e LTO_CLANG_FULL -d THINLTO ;;
+            none) cfg -d LTO_CLANG -d THINLTO -d LTO_CLANG_THIN -d LTO_CLANG_FULL ;;
+            *) echo "::error::LTO tidak valid: $LTO_MODE"; exit 1 ;;
           esac
-          [ -n "${KCFLAGS_INPUT:-}" ] && KCFLAGS="$KCFLAGS_INPUT"
-          [ -n "$KCFLAGS" ] && MAKE_ARGS+=("KCFLAGS=$KCFLAGS")
-          echo "Polly: $POLLY"
 
-          # ---------- 9. Build ----------
+          # ---- KernelSU ----
+          # TIDAK ada config KSU yang diubah di sini. Semua config KSU
+          # (CONFIG_KSU, KSU_TAMPER_SYSCALL_TABLE / KSU_HACK_ARM64_BRANCH_LINK,
+          # KPROBES, KSU_SUSFS, KALLSYMS_ALL) diambil dari defconfig source kamu.
+
+          # ---- finalisasi ----
+          echo "olddefconfig"
+          make "${MAKE_ARGS[@]}" olddefconfig
+          echo "LTO:"
+          grep -E '^(# )?CONFIG_(LTO_NONE|LTO_CLANG|LTO_CLANG_FULL|LTO_CLANG_THIN|THINLTO)[ =]' "$OUT_DIR/.config" || true
+          if [ "$LTO_MODE" = thin ] && ! grep -qE '^CONFIG_(LTO_CLANG_THIN|THINLTO)=y' "$OUT_DIR/.config"; then
+            echo "::warning::Thin LTO tidak aktif di .config, lanjutkan tanpa LTO"
+          fi
+          if [ "$INJECT_KSU" = "1" ]; then
+            echo "Status KernelSU dari source:"
+            grep -E '^(# )?CONFIG_(KSU|KSU_TAMPER_SYSCALL_TABLE|KSU_HACK_ARM64_BRANCH_LINK|KSU_SUSFS|KPROBES|KALLSYMS_ALL)[ =]' "$OUT_DIR/.config" || true
+          fi
+
+          # ---- build ----
+          JOBS="${JOBS:-$(nproc)}"
+          echo "Build dengan $JOBS job..."
           START=$(date +%s)
-          echo "Build dengan $(nproc) core..."
-          make -j"$(nproc)" "${MAKE_ARGS[@]}" 2>&1 | tee -a "$BUILD_LOG"
+          make -j"$JOBS" "${MAKE_ARGS[@]}" 2>&1 | tee -a "$BUILD_LOG"
           BUILD_TIME=$(( $(date +%s) - START ))
 
-          IMAGE=""
-          for f in arch/arm64/boot/Image arch/arm64/boot/Image.gz-dtb arch/arm64/boot/Image.gz; do
-            if [ -f "$OUT_DIR/$f" ]; then IMAGE="$OUT_DIR/$f"; break; fi
-          done
-          [ -n "$IMAGE" ] || { echo "Build gagal: Image tidak ditemukan" >&2; exit 1; }
-          echo "Image: $IMAGE | durasi: ${BUILD_TIME}s"
-
-          # ---------- 10. AnyKernel3 + ZIP ----------
-          ZIP_NAME=""
-          ZIP_PATH=""
-          if [ "$PACK" = "1" ]; then
-            AK3_DIR="$RUNNER_TEMP/ak3"
-            rm -rf "$AK3_DIR"; mkdir -p "$AK3_DIR"
-            if [ -n "${AK3_URL:-}" ]; then
-              curl -fsSL -o "$RUNNER_TEMP/ak3.zip" "$AK3_URL"
-              unzip -q -o "$RUNNER_TEMP/ak3.zip" -d "$AK3_DIR"
-              root="$(find "$AK3_DIR" -name anykernel.sh -printf '%h\n' | head -n 1)"
-              [ -n "$root" ] || { echo "anykernel.sh tidak ada di AK3_URL" >&2; exit 1; }
-              AK3_DIR="$root"
-            else
-              git clone --depth=1 -b "$AK3_BRANCH" "$AK3_REPO" "$AK3_DIR"
-            fi
-            if [ "$COMPRESS_IMAGE" = "1" ]; then
-              xz -c -T0 -9 "$IMAGE" > "$AK3_DIR/Image.xz"
-            else
-              cp "$IMAGE" "$AK3_DIR/$(basename "$IMAGE")"
-            fi
-            DTBO="$OUT_DIR/arch/arm64/boot/dtbo.img"
-            if [ -f "$DTBO" ]; then cp "$DTBO" "$AK3_DIR/"; echo "dtbo.img disalin"; fi
-            ZIP_NAME="${ZIP_NAME:-san-kernel_4.19_$(date +%Y%m%d-%H%M).zip}"
-            ZIP_PATH="$GITHUB_WORKSPACE/$ZIP_NAME"
-            (cd "$AK3_DIR" && zip -r9 "$ZIP_PATH" . -x "*.git*") 2>&1 | tee -a "$BUILD_LOG"
-            [ -f "$ZIP_PATH" ] || { echo "Gagal membuat ZIP" >&2; exit 1; }
+          BOOT="$OUT_DIR/arch/${TARGET_ARCH}/boot"
+          if [ "$TARGET_ARCH" = arm64 ]; then
+            CANDIDATES="Image.gz-dtb Image.lz4-dtb Image.gz Image.lz4 Image"
           else
-            echo "PACK=0: packing AnyKernel3 dilewati"
+            CANDIDATES="zImage-dtb zImage"
           fi
+          IMG=""
+          for f in $CANDIDATES; do [ -f "$BOOT/$f" ] && IMG="$BOOT/$f" && break; done
+          [ -n "$IMG" ] || { echo "::error::Binary Image tidak ditemukan di $BOOT"; exit 1; }
+          echo "IMG_PATH=$(pwd)/$IMG" >> "$GITHUB_ENV"
+          echo "DTBO_PATH=$(pwd)/$BOOT/dtbo.img" >> "$GITHUB_ENV"
+          echo "BUILD_TIME=$BUILD_TIME" >> "$GITHUB_ENV"
+          echo "Image: $IMG | durasi: ${BUILD_TIME}s"
 
-          # ---------- 11. Output untuk step berikutnya ----------
-          {
-            echo "zip_name=$ZIP_NAME"
-            echo "zip_path=$ZIP_PATH"
-            echo "image=$IMAGE"
-            echo "build_time=$BUILD_TIME"
-            echo "kernel_dir=$KERNEL_DIR"
-          } >> "$GITHUB_OUTPUT"
+      - name: Siapkan nama dan folder hasil
+        run: |
+          set -euo pipefail
+          DATE=$(date +%Y%m%d)
+          KSU_TAG=""
+          if grep -q '^CONFIG_KSU=y' "$KERNEL_DIR/out/.config" 2>/dev/null; then KSU_TAG="-KSU"; fi
+          BASE_NAME="${KERNEL_NAME}-${CODENAME}-${KVER}-${DATE}${KSU_TAG}"
+          echo "BASE_NAME=$BASE_NAME" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=build-${{ github.run_id }}" >> "$GITHUB_ENV"
+          mkdir -p dist
+          cp "$IMG_PATH" "dist/${BASE_NAME}-$(basename "$IMG_PATH")"
 
+      - name: Kemas AnyKernel3
+        if: ${{ inputs.build_ak3 }}
+        run: |
+          set -euo pipefail
+          AK3="$RUNNER_TEMP/AnyKernel3"
+          rm -rf "$AK3"; mkdir -p "$AK3"
+          if [ -n "$AK3_URL" ]; then
+            curl -fLsS -o "$RUNNER_TEMP/ak3.zip" "$AK3_URL"
+            unzip -q -o "$RUNNER_TEMP/ak3.zip" -d "$AK3"
+            root="$(find "$AK3" -name anykernel.sh -printf '%h\n' | head -n1)"
+            [ -n "$root" ] || { echo "::error::anykernel.sh tidak ada di AK3_URL"; exit 1; }
+            AK3="$root"
+          elif [ -n "$AK3_REPO" ]; then
+            git clone --depth=1 "$AK3_REPO" "$AK3"
+          else
+            git clone --depth=1 https://github.com/osm0sis/AnyKernel3 "$AK3"
+          fi
+          rm -rf "$AK3/.git" "$AK3"/*.zip
+          cp "$IMG_PATH" "$AK3/"
+          if [ -f "$DTBO_PATH" ]; then cp "$DTBO_PATH" "$AK3/"; fi
+          if [ -z "$AK3_REPO" ] && [ -z "$AK3_URL" ]; then
+            AKS="$AK3/anykernel.sh"
+            sed -i "s|^kernel.string=.*|kernel.string=${BASE_NAME}|" "$AKS"
+            sed -i "s/^device.name1=.*/device.name1=${CODENAME}/" "$AKS"
+            for n in 2 3 4 5; do sed -i "s|^device.name${n}=.*|device.name${n}=|" "$AKS"; done
+            sed -i -E "s#^(BLOCK|block)=.*#\1=${AK3_BLOCK};#" "$AKS"
+            sed -i -E "s#^(IS_SLOT_DEVICE|is_slot_device)=.*#\1=${AK3_SLOT};#" "$AKS"
+            sed -i -E 's#^dump_boot;#split_boot;#; s#^write_boot;#flash_boot;#' "$AKS"
+          fi
+          (cd "$AK3" && zip -r9 "$GITHUB_WORKSPACE/dist/${BASE_NAME}.zip" . -x ".git*" -x "*.zip")
+          ZIP_PATH="$GITHUB_WORKSPACE/dist/${BASE_NAME}.zip"
+          echo "zip_name=${BASE_NAME}.zip" >> "$GITHUB_OUTPUT"
+          echo "zip_path=$ZIP_PATH" >> "$GITHUB_OUTPUT"
+          echo "image=$IMG_PATH" >> "$GITHUB_OUTPUT"
+          echo "build_time=$BUILD_TIME" >> "$GITHUB_OUTPUT"
+          echo "base_name=$BASE_NAME" >> "$GITHUB_OUTPUT"
           {
             echo "### Hasil build kernel"
-            echo "- Defconfig: **$DEFCONFIG**"
-            echo "- KernelSU: **$( [ "$INJECT_KERNELSU" = "1" ] && echo injected || echo tidak )**"
-            echo "- LTO: **$LTO** (gaya $LTO_STYLE) | Polly: **$POLLY**"
+            echo "- Kernel: **${KERNEL_NAME} (${KFULL})**"
+            echo "- Defconfig: **${KERNEL_CONFIG}** | Arsitektur: **${TARGET_ARCH}**"
+            echo "- Compiler: **${COMPILER}** | LTO: **${LTO_MODE}** | Polly: **${POLLY}**"
+            echo "- KernelSU: **$([ "$INJECT_KSU" = "1" ] && echo "di-inject (manipvlator)" || echo "dari source")** — config dari defconfig kernel"
             echo "- Durasi build: **${BUILD_TIME}s**"
-            echo "- Image: **$IMAGE**"
-            [ -n "$ZIP_PATH" ] && echo "- Flashable ZIP: **$ZIP_NAME**"
+            echo "- Flashable ZIP: **${BASE_NAME}.zip**"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload flashable ZIP
-        if: inputs.pack
+      - name: Unduh manager APK
+        run: |
+          set -uo pipefail
+          mkdir -p dist
+          latest() {
+            local api tag url
+            api=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$1/releases/latest") || return 0
+            tag=$(jq -r '.tag_name' <<<"$api")
+            url=$(jq -r '[.assets[]? | select(.name|test("\\.apk$")) | select(.name|test("debug";"i")|not)][0].browser_download_url // empty' <<<"$api")
+            [ -n "$url" ] && curl -fLsS -o "dist/Manager-$2-${tag}.apk" "$url" || true
+          }
+          if [ "$MANAGER_AUTO" = "true" ]; then
+            latest tiann/KernelSU KernelSU
+          fi
+          EXTRA=",$(echo "$MGR_EXTRA" | tr 'A-Z' 'a-z' | tr -d ' '),"
+          case "$EXTRA" in *,original,*) latest tiann/KernelSU KernelSU ;; esac
+          case "$EXTRA" in *,next,*) latest KernelSU-Next/KernelSU-Next KernelSU-Next ;; esac
+          case "$EXTRA" in *,rksu,*) latest rsuntk/KernelSU RKSU ;; esac
+          case "$EXTRA" in *,kowsu,*) latest KOWX712/KernelSU KowSU ;; esac
+
+      - name: Upload artifact hasil
         uses: actions/upload-artifact@v6
         with:
-          name: ${{ inputs.zip_name || format('kernel-{0}', github.run_number) }}
-          path: ${{ steps.build.outputs.zip_path }}
+          name: ${{ env.BASE_NAME }}
+          path: dist/*
           if-no-files-found: error
 
-      - name: Upload build log
+      - name: Upload log build
         if: always()
         uses: actions/upload-artifact@v6
         with:
           name: build-log-${{ github.run_number }}
           path: |
+            kernel/build-full.log
+            kernel/build.log
+            ${{ github.workspace }}/build-full.log
             ${{ github.workspace }}/build.log
-            ${{ github.workspace }}/**/build.log
+            ${{ github.workspace }}/**/build*.log
           if-no-files-found: warn
+
+      - name: Publish ke GitHub Release
+        if: ${{ inputs.publish_release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: ${{ env.BASE_NAME }}
+          body: |
+            Kernel: ${{ env.KERNEL_NAME }} (${{ env.KFULL }})
+            Device: ${{ env.CODENAME }} | Arch: ${{ env.TARGET_ARCH }}
+            Compiler: ${{ env.COMPILER }} | LTO: ${{ env.LTO_MODE }}
+            KernelSU: manipvlator (config dari source)
+            Commit source: ${{ env.KERNEL_COMMIT }}
+          files: dist/*
+
+      - name: Telegram - sukses
+        if: ${{ success() && env.BOT_TOKEN != '' && env.CHAT_ID != '' }}
+        continue-on-error: true
+        run: |
+          source /tmp/tg.sh
+          ELAPSED=$(( $(date +%s) - START_EPOCH ))
+          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          tg_msg "✅ Build BERHASIL: ${BASE_NAME}
+          Kernel   : ${KFULL}
+          Compiler : ${COMPILER}
+          LTO      : ${LTO_MODE}
+          KernelSU : $([ "$INJECT_KSU" = "1" ] && echo "inject (manipvlator)" || echo "dari source")
+          Durasi   : $((ELAPSED/60))m $((ELAPSED%60))s
+          Run      : ${RUN_URL}"
+          for f in dist/*; do
+            [ -f "$f" ] || continue
+            tg_file "$f" "$(basename "$f") ($(du -h "$f" | cut -f1))"
+          done
+          LOG="$KERNEL_DIR/build-full.log"
+          [ -f "$LOG" ] || LOG="$KERNEL_DIR/build.log"
+          if [ -f "$LOG" ]; then tg_file "$LOG" "Log lengkap build"; fi
+
+      - name: Telegram - gagal
+        if: ${{ failure() && env.BOT_TOKEN != '' && env.CHAT_ID != '' }}
+        continue-on-error: true
+        run: |
+          source /tmp/tg.sh
+          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          tg_msg "❌ Build GAGAL: ${KERNEL_NAME} (${CODENAME})
+          Cek log di: ${RUN_URL}"
+          LOG="$KERNEL_DIR/build-full.log"
+          [ -f "$LOG" ] || LOG="$KERNEL_DIR/build.log"
+          if [ -f "$LOG" ]; then tg_file "$LOG" "Log error build"; fi
