@@ -10,7 +10,8 @@
 #   - Auto-detect versi kernel, patch kompatibilitas, fragment config
 #   - KernelSU: SATU metode saja (setup.sh manipvlator | bash -s main)
 #   - Semua config KSU diambil dari defconfig/source kernel (tidak diubah workflow)
-#   - AnyKernel3, manager APK, GitHub Release, Telegram (log + hasil)
+#   - AnyKernel3, GitHub Release, Telegram (log + hasil ZIP)
+#   - Manager APK tidak disertakan (di-handle manual)
 # =====================================================================
 
 name: Build Kernel Universal
@@ -148,16 +149,6 @@ on:
         required: false
         default: true
         type: boolean
-      manager_auto:
-        description: "Sertakan APK manager KernelSU resmi"
-        required: true
-        default: true
-        type: boolean
-      mgr_extra:
-        description: "Manager ekstra, pisah koma: original,next,rksu,kowsu"
-        required: false
-        default: ""
-        type: string
       build_ak3:
         description: "Kemas flashable ZIP dengan AnyKernel3"
         required: true
@@ -216,8 +207,6 @@ jobs:
       JOBS: ${{ inputs.jobs }}
       CLEAN: ${{ inputs.clean && '1' || '0' }}
       INJECT_KSU: ${{ inputs.inject_ksu && '1' || '0' }}
-      MANAGER_AUTO: ${{ inputs.manager_auto }}
-      MGR_EXTRA: ${{ inputs.mgr_extra }}
       BUILD_AK3: ${{ inputs.build_ak3 && '1' || '0' }}
       AK3_REPO: ${{ inputs.ak3_repo }}
       AK3_URL: ${{ inputs.ak3_url }}
@@ -631,26 +620,6 @@ jobs:
             echo "- Durasi build: **${BUILD_TIME}s**"
             echo "- Flashable ZIP: **${BASE_NAME}.zip**"
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Unduh manager APK
-        run: |
-          set -uo pipefail
-          mkdir -p dist
-          latest() {
-            local api tag url
-            api=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$1/releases/latest") || return 0
-            tag=$(jq -r '.tag_name' <<<"$api")
-            url=$(jq -r '[.assets[]? | select(.name|test("\\.apk$")) | select(.name|test("debug";"i")|not)][0].browser_download_url // empty' <<<"$api")
-            [ -n "$url" ] && curl -fLsS -o "dist/Manager-$2-${tag}.apk" "$url" || true
-          }
-          if [ "$MANAGER_AUTO" = "true" ]; then
-            latest tiann/KernelSU KernelSU
-          fi
-          EXTRA=",$(echo "$MGR_EXTRA" | tr 'A-Z' 'a-z' | tr -d ' '),"
-          case "$EXTRA" in *,original,*) latest tiann/KernelSU KernelSU ;; esac
-          case "$EXTRA" in *,next,*) latest KernelSU-Next/KernelSU-Next KernelSU-Next ;; esac
-          case "$EXTRA" in *,rksu,*) latest rsuntk/KernelSU RKSU ;; esac
-          case "$EXTRA" in *,kowsu,*) latest KOWX712/KernelSU KowSU ;; esac
 
       - name: Upload artifact hasil
         uses: actions/upload-artifact@v6
