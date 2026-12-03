@@ -701,7 +701,22 @@ jobs:
             git clone --depth=1 https://github.com/osm0sis/AnyKernel3 "$AK3"
           fi
           rm -rf "$AK3/.git" "$AK3"/*.zip
-          cp "$IMG_PATH" "$AK3/"
+          AKS="$AK3/anykernel.sh"
+          if [ -f "$AKS" ] && grep -q 'Image.xz' "$AKS"; then
+            echo "AK3 membutuhkan Image.xz — dibuat dari Image mentah"
+            RAW="$KERNEL_DIR/out/arch/${TARGET_ARCH}/boot/Image"
+            [ -f "$RAW" ] || { echo "::error::Image mentah tidak ada: $RAW"; exit 1; }
+            rm -f "$AK3/Image" "$AK3/Image.gz" "$AK3/Image.gz-dtb" "$AK3/Image.xz"
+            xz -c -T0 -9 "$RAW" > "$AK3/Image.xz"
+            if grep -q 'kernel.dtb' "$AKS" && [ ! -f "$AK3/kernel.dtb" ]; then
+              for d in "$KERNEL_DIR/out/arch/${TARGET_ARCH}/boot/dtb.img" \
+                       "$KERNEL_DIR/out/arch/${TARGET_ARCH}/boot/dtb"; do
+                if [ -f "$d" ]; then cp "$d" "$AK3/kernel.dtb"; echo "kernel.dtb disalin"; break; fi
+              done
+            fi
+          else
+            cp "$IMG_PATH" "$AK3/"
+          fi
           if [ -f "$DTBO_PATH" ]; then cp "$DTBO_PATH" "$AK3/"; fi
           if [ -z "$AK3_REPO" ] && [ -z "$AK3_URL" ]; then
             AKS="$AK3/anykernel.sh"
